@@ -23,7 +23,7 @@ import {
   makeContext, runChecks, countRows, versionChecks, judgeCodexOnPath, findOnPath, npmPackageVersion, runVersion,
   windowsFacts, compareVersions, commandTokens, tomlStrings, hookParts, EFFORT_VAR, HEARTBEAT_STALE_DAYS,
   oldReferences, codexHookTrust, registeredHooks, lastHeartbeats, removeCommand, runSelftest,
-  hookConfigProblems, judgeProbe, shellForms, probeInput, runProbe, PROBE_COMMANDS, pushAnswer,
+  hookConfigProblems, judgeProbe, shellForms, probeInput, runProbe, PROBE_COMMANDS, pushAnswer, pmBuildFile,
 } from '../../scripts/check-kit.mjs';
 import { claudePathRule, desiredFiles, KIT_HOOK_SCRIPTS } from '../../scripts/lib/kit-targets.mjs';
 import { errorDenyReason } from '../../hooks/guard.mjs';
@@ -881,6 +881,50 @@ test('rule-file lines: retired skills and CouncilFlow with a replacement each; k
   assert.deepEqual(refs[1].hits, ['councilflow']);
   const long = oldReferences(`${'x'.repeat(300)} /project-review ${'y'.repeat(300)}`)[0];
   assert.ok(long.text.startsWith('...') && long.text.endsWith('...') && long.text.includes('project-review'), long.text);
+});
+
+test('the ledger build: the batch 1 place first, else what the Claude or Codex registration runs (AS3-396)', () => {
+  const root = tempDir('check-kit-pm-build-');
+  const t = {
+    pmServer: path.join(root, 'home', '.claude', 'mcp-project-manager'),
+    claudeJson: path.join(root, 'home', '.claude.json'),
+    codexConfig: path.join(root, 'home', '.codex', 'config.toml'),
+  };
+  const fixed = path.join(t.pmServer, 'dist', 'index.js');
+  const repoBuild = path.join(root, 'AutoSkills', 'mcp', 'project-manager', 'dist', 'index.js');
+  const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  // Nothing anywhere: the fixed place, reported as missing.
+  assert.deepEqual(pmBuildFile(t), { file: fixed, via: null });
+  // A registration that names a missing script changes nothing.
+  put(t.claudeJson, JSON.stringify({ mcpServers: { 'project-manager': { command: 'node', args: [fwd(repoBuild)] } } }));
+  assert.deepEqual(pmBuildFile(t), { file: fixed, via: null });
+  // The Claude registration names the repo build that bootstrap registers on a new machine.
+  put(repoBuild, '// synthetic ledger build\n');
+  assert.deepEqual(pmBuildFile(t), { file: path.resolve(repoBuild), via: 'the Claude registration' });
+  // Codex only (no ~/.claude.json): its mcp_servers entry.
+  fs.rmSync(t.claudeJson);
+  put(t.codexConfig, `[mcp_servers.project-manager]\ncommand = "node"\nargs = ["${fwd(repoBuild)}"]\n`);
+  assert.deepEqual(pmBuildFile(t), { file: path.resolve(repoBuild), via: 'the Codex registration' });
+  // A ~/.claude.json that is not JSON is skipped, not fatal.
+  put(t.claudeJson, '{ not json');
+  assert.deepEqual(pmBuildFile(t), { file: path.resolve(repoBuild), via: 'the Codex registration' });
+  // The batch 1 place wins whenever it exists.
+  put(fixed, '// batch 1 build\n');
+  assert.deepEqual(pmBuildFile(t), { file: fixed, via: null });
+});
+
+test('a new machine: the build row follows the registration instead of failing (AS3-396)', { skip: WIN ? false : 'Windows only' }, () => {
+  const sb = sandbox('home-ok', { dist: false });
+  const repoBuild = path.join(sb.root, 'AutoSkills', 'mcp', 'project-manager', 'dist', 'index.js');
+  fs.mkdirSync(path.dirname(repoBuild), { recursive: true });
+  fs.writeFileSync(repoBuild, '// synthetic ledger build\n');
+  const cfg = path.join(sb.home, '.codex', 'config.toml');
+  fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(`${fwd(sb.home)}/.claude/mcp-project-manager/dist/index.js`, fwd(repoBuild)));
+  const { json } = report(sb, { strict: false, status: 0 });
+  const r = row(json.rows, 'version.project-manager');
+  assert.equal(r.status, 'WARN', `${r.status}: ${r.detail}`);
+  assert.match(r.detail, /the Codex registration/);
+  assert.equal(row(json.rows, 'codex.project-manager').status, 'PASS');
 });
 
 test('removeCommand quotes the path for PowerShell', () => {
