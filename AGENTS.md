@@ -2,6 +2,7 @@
 
 > 只写本项目特有的规则。通用规则在用户级的自主契约（`~/.claude/AGENTS.md`、`~/.codex/AGENTS.md`），这里不复制。
 > 由 project-plan 按 AutoSkills 的 `templates/repo-AGENTS.md` 生成；项目级设计经用户确认后，本文件即"已确认的项目契约"。
+> 本文件只管开发 AutoSkills 本身、在负责人主检出里干活的会话。在使用者自己的电脑上安装 AutoSkills，照 [INSTALL.md](INSTALL.md) 做，不受本文件约束；负责人电脑上的会话照旧不跑真实的部署和安装。
 
 ## 项目
 - 主检出：本仓库根目录（主检出，不是 worktree）
@@ -19,7 +20,7 @@
 - 不用匹配不到文件也退出 0 的通配（`node --test` 的通配就是这样）；测试文件一律写全名。
 - 验证的轻重由每次规划定。3.0 收尾这一批定的是从轻（负责人 2026-11-19；ADR-009 §2.15）。
 - 跑 `tests/kit/check-kit.test.mjs` 之前把 Codex 彻底退出：它的后台进程开着时，这个文件一加载就读真实的 `~/.codex/tmp`，碰到被占用的锁文件就退出 1。跑它的时候也不能有别的 Claude Code 会话或窗口开着（负责人 2026-11-21 定）：它里面 “the fixtures, the real Codex temp folder and the real settings files are unchanged” 那一条核对真实的 `~/.claude/settings.json`，别的进程一写这个文件就失败。
-- kit 测试（`tests/kit`）用 Bash 工具（Git Bash）跑，PATH 上第一个 bash 不能是 WSL 启动器。`deploy-kit.test.mjs` 只在主检出、并且没有别的会话或窗口在调工具时跑：它要用 `_private` 里的恢复工具（worktree 里没有）；别的会话一调工具，它里面 “the real user directory targets, the real runtime and the .git/config of the real repos are unchanged” 那一条就会失败。
+- kit 测试（`tests/kit`）用 Bash 工具（Git Bash）跑，PATH 上第一个 bash 不能是 WSL 启动器。`deploy-kit.test.mjs` 只在主检出、并且没有别的会话或窗口在调工具时跑：它最后一条按主检出的本地配置找真实的运行区和项目根目录，在 worktree 里核对的是别的位置；别的会话一调工具，它里面 “the real user directory targets, the real runtime and the .git/config of the real repos are unchanged” 那一条就会失败。
 - worktree 里没有私有词表，那里的 lint 只用内置的 privacy 规则。从 `_private` 搬进仓库的文件和新写的文档，在主检出里跑 `node scripts/lint-kit.mjs --check privacy --path <文件>`（路径可以指到 worktree 里的文件），这样才带词表。
 - 真实会话（探查、试跑）只在 `_private/eval` 的一次性测试仓库里起，用的是用户级现在的套件。起真实 claude 会话的脚本从 PowerShell 启动，不从 Git Bash 启动。
 
