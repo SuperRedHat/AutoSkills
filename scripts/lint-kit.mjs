@@ -57,9 +57,10 @@
 //   tests/. tools defaults to skills/ and templates/, skills to skills/, contract to templates/, source to
 //   the .mjs files of the kit surface. With
 //   --path, exactly the named files and directories. README.md and docs/ are scanned only when named.
-//   legacy never scans files under tests/. Directory walks skip .git, node_modules and the historical
-//   records (ADR-001..005, audit and migration reports in docs/, mcp/*/tests/fixtures/); a file named
-//   directly is always scanned.
+//   legacy never scans files under tests/, nor scripts/restore.mjs (the step-0 restore tool kept byte for
+//   byte; its --only labels name Gemini); every other group still reads that file. Directory walks skip
+//   .git, node_modules and the historical records (ADR-001..005, audit and migration reports in docs/,
+//   mcp/*/tests/fixtures/); a file named directly is always scanned.
 //   --git-log <range> runs only the privacy group, over commit messages; a range that starts with - is a
 //   usage error, so it never reaches git as an option. git is called directly with
 //   -c i18n.logOutputEncoding=UTF-8 and the output decoded as UTF-8: piping git through Windows
@@ -108,6 +109,9 @@ const HISTORICAL = [
   /^docs\/(?:.*-report.*|audit-.*)\.md$/,
   /^mcp\/[^/]+\/tests\/fixtures\//,
 ];
+// Files only the legacy group leaves out: the step-0 restore tool, a byte-for-byte copy of the original
+// (AS3-392) that cannot carry an allow marker; its --only labels name Gemini.
+const LEGACY_EXEMPT = [/^scripts\/restore\.mjs$/];
 const WORD_LIST = '_private/privacy-patterns.txt';
 
 // project-manager 1.5.1 enums (mcp/project-manager/src/state.ts: Task.status, AcceptanceMode).
@@ -675,7 +679,7 @@ function run(argv) {
   const reported = new Set();
   for (const g of groups) {
     let files = collectFiles(root, paths || DEFAULT_SURFACE[g], { strict: !!paths });
-    if (g === 'legacy') files = files.filter((f) => !f.rel.startsWith('tests/'));
+    if (g === 'legacy') files = files.filter((f) => !f.rel.startsWith('tests/') && !LEGACY_EXEMPT.some((re) => re.test(f.rel)));
     files.forEach((f) => seen.add(f.abs));
     if (g === 'skills') { findings.push(...skillsCheck(root, files, !!paths)); continue; }
     if (g === 'source') { findings.push(...sourceCheck(files)); continue; }

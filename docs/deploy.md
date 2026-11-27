@@ -1,6 +1,6 @@
 # 部署、回滚和恢复
 
-这份文档讲 AutoSkills 3.0 怎么部署到用户级、怎么确认部署生效、怎么回滚，以及钩子坏了怎么恢复。部署脚本是第 1 批写的，设计依据见 [ADR-006](adr-006-autoskills-3-batch1-serial-kit.md)；收尾（[ADR-009](adr-009-autoskills-3-finish.md)）没有改脚本，只是要部署的文字变了（四个技能和审查员定义）。下文的命令都在**主检出**的根目录、普通的 Windows PowerShell 5.1 窗口里执行：本地配置、部署记录和恢复工具都在主检出不进 git 的目录里，在 worktree 里跑会找不到。
+这份文档讲 AutoSkills 3.0 怎么部署到用户级、怎么确认部署生效、怎么回滚，以及钩子坏了怎么恢复。部署脚本是第 1 批写的，设计依据见 [ADR-006](adr-006-autoskills-3-batch1-serial-kit.md)；收尾（[ADR-009](adr-009-autoskills-3-finish.md)）没有改脚本，只是要部署的文字变了（四个技能和审查员定义）。下文的命令都在**主检出**的根目录、普通的 Windows PowerShell 5.1 窗口里执行：本地配置和部署记录在主检出不进 git 的 `_private/` 里，在 worktree 里跑会找不到。新机器上一条命令装好的做法见[新机器的顺序](#新机器的顺序)，写给代理的版本见 [INSTALL.md](../INSTALL.md)。
 
 **同一个项目同一时间只让一个进程写账本**：不要 Claude 和 Codex 同时写；长跑驱动（`scripts/autoskills.mjs run`）跑着的时候，也不要在同一个项目里另开会话记账。长跑、停、验收包三条命令是仓库里的脚本，不在部署的范围里。
 
@@ -40,17 +40,17 @@
 
 ## 部署前准备
 
-- **关掉所有 Claude Code 和 Codex 会话，包括桌面版里还在后台跑的聊天**，再退出两个应用。其他项目里不要有进行中的工作。`--apply`、`--neutral --apply` 和 `--rollback` 在真实用户目录上会先查进程，有 claude 或 codex 进程在跑就拒绝（退出 1）；`--allow-running` 能跳过，但不建议用。
+- **关掉所有 Claude Code 和 Codex 会话，包括桌面版里还在后台跑的聊天**，再退出两个应用。其他项目里不要有进行中的工作。`--apply`、`--neutral --apply` 和 `--rollback` 在真实用户目录上会先查进程，有 claude 或 codex 进程在跑就拒绝（退出 1）；`--allow-running` 能跳过，但不建议用。例外是一条命令的安装器 `scripts/install.mjs`：它由代理在会话里跑，带 `--allow-running`，部署前把开着的 Claude Code、Codex 进程列出来，装完请使用者重开（负责人 2026-11-27 定的“全部放行”）。
 - **需要的东西**：
 
   | 组件 | 说明 |
   |---|---|
   | Git | 部署时读写各仓库的 pushurl |
   | 系统 Node 20+ | 构建和运行 project-manager，跑所有脚本 |
-  | 便携 Node 24.22.2（win-x64） | 解压到 `_private/rt/node-v24.22.2-win-x64/`，钩子用它启动；bootstrap 缺它时会打印下载地址和 SHA-256 核对步骤 |
+  | 便携 Node 24.22.2（win-x64） | 解压到 `_private/rt/node-v24.22.2-win-x64/`，钩子用它启动。`scripts/install.mjs` 自动下载，按写死的 SHA-256 校验后才解压；手工装时，bootstrap 缺它会打印下载地址和 SHA-256 核对步骤 |
   | Windows PowerShell 5.1 | 只在 Windows 上部署和测过 |
   | Claude Code、Codex 桌面版 | 至少装一个；bootstrap 跳过没装的那个 |
-  | 第 0 步恢复工具 `restore.mjs` | **不在仓库里**，只在本机私有目录 `_private/redesign-2026-10/step0/`；本地配置的 `restore_tool` 指向它。没有它，`--apply`、`--drill` 和 `--rollback` 都以退出 2 停下（自动回滚和手动回滚都要用它）。新机器上要先从原机器拷过来 |
+  | 恢复工具 `restore.mjs` | 在仓库里：`scripts/restore.mjs`，是第 0 步原件（`_private/redesign-2026-10/step0/`）的逐字节副本。新生成的本地配置，`restore_tool` 指向仓库里这份；以前生成的配置照旧指向原件，不改。没有它，`--apply`、`--drill` 和 `--rollback` 都以退出 2 停下（自动回滚和手动回滚都要用它） |
 
 - 部署记录（备份、日志）写在 `_private/deploy/<部署 id>/`，不进 git。**不要删 `_private/`**，回滚靠它。
 
@@ -58,11 +58,15 @@
 
 ## 新机器的顺序
 
+**一条命令**：克隆后在仓库目录里跑 `node scripts/install.mjs`（`--dry-run` 只看计划）。它依次做下面第 1 到第 4 步：先下载并校验便携 Node，再写本地配置、构建和注册、预演、部署，最后跑 `check-kit --report-only`。开着的会话照样部署。再跑一次不会重复下载，计划为空。退出码：0 装好；1 某一步失败（部署失败时已自动回滚）；2 缺前提或用法错。写给代理的步骤、出错怎么办见 [INSTALL.md](../INSTALL.md)。账本服务的注册不在部署的备份里，回滚不撤销；要撤销跑 `claude mcp remove project-manager -s user` 和 `codex mcp remove project-manager`。
+
+想一步步来，照下面做：
+
 1. **构建和注册**：
 
    ```powershell
-   powershell -NoProfile -File scripts/bootstrap.ps1 -DryRun   # 先看要做什么
-   powershell -NoProfile -File scripts/bootstrap.ps1
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1 -DryRun   # 先看要做什么
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
    ```
 
    bootstrap 构建 `mcp/project-manager`，按 `mcp-manifest.json` 向 Codex 和 Claude Code（user scope）注册，打印两边的注册结果，再检查部署前提。本地配置或便携 Node 缺失时，它打印修法并以退出 3 结束，**不跑 deploy-kit**，所以不会注册钩子；新机器第一次跑到这里以退出 3 结束是正常的。macOS 和 Linux 上对应的是 `bash scripts/bootstrap.sh [--dry-run]`。已经注册过 project-manager 的机器不用再跑这一步。
@@ -79,7 +83,7 @@
 
 - `readonly_dirs`：项目根目录下各项目规则里登记的只读目录，加只读金丝雀。项目在 CLAUDE.md 或 AGENTS.md 里用 `- 只读目录：<路径>` 这一行登记（`templates/repo-AGENTS.md`），或写成表格行：第一格是 `相对路径/`，另一格写“只读”。
 - `customer_data_dirs`：先只有客户数据金丝雀，**真实的客户数据目录由你手工补**。部署时据此生成 Claude 的 Read deny；Codex 这边没有读拦截。
-- `runtime`、`portable_node`、`projects_root`、`restore_tool`：运行区（默认 `_private/rt`）、它里面最新的 `node-v*/node.exe`、项目根目录（默认仓库的上一级）、第 0 步恢复工具。
+- `runtime`、`portable_node`、`projects_root`、`restore_tool`：运行区（默认 `_private/rt`）、它里面最新的 `node-v*/node.exe`、项目根目录（默认仓库的上一级）、恢复工具（新配置默认是仓库里的 `scripts/restore.mjs`）。
 - `deploy_options`：最近一次 `--apply` 用的选项，由 deploy-kit 写入。
 
 已有的本地配置会保留：清单只增不减，已设的值不变（除非 `--runtime` 或 `--projects-root` 给了新值）。

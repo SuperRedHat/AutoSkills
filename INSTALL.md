@@ -1,0 +1,91 @@
+# 安装 AutoSkills（写给代理）
+
+使用者对你（Claude Code 或 Codex）说“帮我从 https://github.com/SuperRedHat/AutoSkills 部署这个项目”或者“装 AutoSkills”时，照这一页做。全程不用使用者自己敲命令。要他动手的只有三件：回答你的权限提示；缺前提时同意安装；装完以后在 Codex 里信任一次钩子。
+
+仓库根目录的 `AGENTS.md` 和 `CLAUDE.md` 是开发 AutoSkills 本身的项目契约，只管在维护者电脑上开发它的会话，不管安装。装 AutoSkills 照本页做。
+
+## 会改什么
+
+动手前用一两句话告诉使用者下面三点，然后接着做。他已经让你部署了，不用再等他确认：
+
+- 在用户目录写 AutoSkills 的共用契约、7 个 `project-*` 技能、守卫钩子和两个平台的设置片段，位置是 `~/.claude`、`~/.codex`、`~/.agents`、`~/.workflow-core`。还会向 Claude Code 和 Codex 注册账本服务 project-manager。
+- 部署前自动备份，出错自动回滚，装完给一条回滚命令。
+- 克隆目录的上一级当作项目根目录。那下面有远端的 git 仓库会被设上 `pushurl = no_push`，防止代理绕过确认窗推送。
+
+## 1. 前提
+
+只支持 Windows。要有：
+
+| 要什么 | 怎么查 | 缺了怎么办（先征得使用者同意） |
+|---|---|---|
+| git | `git --version` | `winget install Git.Git` |
+| Node.js 20 以上 | `node -v` | `winget install OpenJS.NodeJS.LTS` |
+| Claude Code 或 Codex 的命令行，至少一个 | `where claude`、`where codex` | 照各自的官方说明装好命令行 |
+
+刚用 winget 装的程序，你当前的终端可能还找不到，因为 PATH 没刷新。这时可以用完整路径调用，Node 一般在 `C:\Program Files\nodejs\node.exe`；也可以请使用者重开你这个会话，再接着做。
+
+## 2. 克隆
+
+使用者没指定位置，就放在 `%USERPROFILE%\projects\AutoSkills`：
+
+```powershell
+git clone -c core.autocrlf=input https://github.com/SuperRedHat/AutoSkills.git "$env:USERPROFILE\projects\AutoSkills"
+```
+
+Git Bash 里目标写 `~/projects/AutoSkills`。`-c core.autocrlf=input` 让检出的换行和仓库里一致，不要省。
+
+已经克隆过的就是升级：在克隆目录里跑 `git pull --ff-only`，再照第 3 步装一次。
+
+## 3. 安装
+
+在克隆目录里跑一条命令，PowerShell 和 Git Bash 都行：
+
+```powershell
+node scripts/install.mjs
+```
+
+它按顺序做下面这些，通常几分钟：
+
+1. 检查前提。
+2. 下载便携 Node 24.22.2，约 30 MB，按仓库里写死的 SHA-256 校验通过后才解压。
+3. 写本地配置 `_private/kit-local.json`，这个文件不进 git。
+4. 构建并注册 project-manager。这一步要跑 `npm install`，需要联网。
+5. 预演部署。
+6. 部署。
+7. 健康检查。
+
+几点注意：
+
+- 想先看计划，就跑 `node scripts/install.mjs --dry-run`，什么都不写。
+- 开着别的 Claude Code、Codex 会话也照样部署。安装器会把它们列出来；装完它们要重开，才读得到新套件。
+- 不要加 `--home`、`--skip-register`、`--runtime`、`--local-config`，那是测试用的。
+- 使用者的项目不放在克隆目录的上一级时，加 `--projects-root <他的项目目录>`，`pushurl = no_push` 就设在那下面的仓库上。
+
+## 4. 看退出码
+
+- **0**：装好了，接着做第 5 步。
+- **2**：缺前提。输出里 `[missing]` 开头的行写了缺什么、怎么装。征得同意装上以后，重跑第 3 步。
+- **1**：某一步失败，看最后 `install stopped:` 那一行。如果是部署那一步失败，deploy-kit 已经自动回滚。常见的几种：
+  - **下载便携 Node 失败**：多半是网络或代理（安装器不读 `HTTPS_PROXY`）。可以换个网络重跑；或者请使用者用浏览器下载 `https://nodejs.org/dist/v24.22.2/node-v24.22.2-win-x64.zip`，再跑 `node scripts/install.mjs --node-zip <下载的文件>`，照样会校验哈希。
+  - **SHA-256 对不上**：下载不完整，或者文件被改过。重新下载。**不要绕过校验，不要改脚本里的哈希。**
+  - **`npm install` 或构建失败**：多半是网络或代理，看上面 npm 的报错。
+  - **预演报冲突（conflict）**：用户目录里有套件不认识的同名文件。按输出里列的处理，或者交给使用者决定。
+
+健康检查里有几行 heartbeat 是 FAIL，这是正常的：钩子还没在新会话里跑过。
+
+## 5. 告诉使用者
+
+把安装器最后 “Left for you” 下面几条转告他：
+
+1. 关掉并重开 Claude Code 和 Codex。装之前开着的会话，包括你自己这个，看不到新技能、钩子和账本工具。
+2. 用 Codex 的：打开 `/hooks`，信任 AutoSkills 的钩子。不信任的话，守卫在 Codex 上不运行。这一步只能他自己点。
+3. 在一个项目文件夹里说“规划”就能开始用。别的说法见 README 的“五分钟上手”。
+4. 部署 id 和回滚命令，也就是安装器打印的 `roll back with` 那一行，在克隆目录里跑。
+
+## 升级和卸载
+
+- **升级**：在克隆目录里跑 `git pull --ff-only`，再跑 `node scripts/install.mjs`。没变的东西不会重复下载或改写。
+- **卸载**：在克隆目录里，按部署 id 从新到旧逐个跑 `node scripts/deploy-kit.mjs --rollback <部署 id>`。部署 id 在 `_private/deploy/` 下。
+  - 回滚时如果有 Claude Code 或 Codex 进程在跑，它会拒绝。所以最好请使用者关掉所有会话后，在普通终端里跑。从会话里跑要加 `--allow-running`，先征得同意。
+  - 回滚不撤销账本服务的注册。要撤销，再跑 `claude mcp remove project-manager -s user` 和 `codex mcp remove project-manager`。
+  - 细节见 [docs/deploy.md](docs/deploy.md)。

@@ -2,6 +2,16 @@
 
 > Claude Code 和 Codex 共用的一套项目工作流：一份短的自主契约、7 个 `project-*` 技能、护栏钩子、两个平台的设置片段，三条在会话外面跑的命令（长跑、停、验收包），加上部署、检查和 lint 脚本。任务状态存在 `project-manager` MCP 账本里（1.5.1）。
 
+## 让代理一键部署
+
+在 Windows 上，把这句话发给 Claude Code 或 Codex：
+
+> 帮我从 https://github.com/SuperRedHat/AutoSkills 部署这个项目
+
+代理照 [INSTALL.md](INSTALL.md) 克隆仓库、跑 `node scripts/install.mjs`，装完告诉你要重开哪几个应用、怎么回滚。前提是装好 git、Node.js 20 以上，以及 Claude Code 或 Codex 的命令行；缺了代理会先问你要不要装。装完要你自己做的只有两件：重开 Claude Code 和 Codex；用 Codex 的话，在 `/hooks` 里信任一次钩子。
+
+自己在终端里装也一样：克隆以后在仓库目录里跑 `node scripts/install.mjs`（想先看计划加 `--dry-run`）。
+
 当前是 **AutoSkills 3.0**。它由两部分组成：
 
 - **第 1 批**（2026-11-01 部署）：串行的契约、技能、钩子和部署脚本。一个主循环按顺序做，子代理只做只读的活。设计决定见 [ADR-006](docs/adr-006-autoskills-3-batch1-serial-kit.md)。
@@ -39,14 +49,14 @@
 
 - **系统**：原生 Windows。套件只在 Windows 上部署和测过；钩子的命令行和便携 Node 都按 Windows 写。macOS 和 Linux 上只有 `scripts/bootstrap.sh`（构建和注册 project-manager），套件的其余部分没有在那里跑过。
 - **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和推送的确认窗只在 Claude Code 上有。
-- **工具**：git、系统 Node（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：bootstrap 发现它不在时会打印下载和校验的做法（[docs/deploy.md](docs/deploy.md)）。
+- **工具**：git、系统 Node 20 以上（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：安装器 `scripts/install.mjs` 自动下载它，按仓库里写死的 SHA-256 校验后才解压（[INSTALL.md](INSTALL.md)）。
 - **一个 Windows 账户**：护栏只防误操作，不做隔离（见[残余风险](#残余风险)）。
 
 ---
 
 ## 五分钟上手
 
-1. **装**：照[部署和检查](#部署和检查)里“新机器的顺序”跑一遍。新机器上 bootstrap 第一次以退出 3 结束是正常的，照它打印的做法补上本地配置和便携 Node 再跑。部署前关掉所有 Claude Code 和 Codex 会话。
+1. **装**：跟 Claude Code 或 Codex 说一句“帮我从 https://github.com/SuperRedHat/AutoSkills 部署这个项目”（见上面的[让代理一键部署](#让代理一键部署)），或者自己克隆后在仓库目录里跑 `node scripts/install.mjs`。装完重开 Claude Code 和 Codex；用 Codex 的在 `/hooks` 里信任一次钩子。
 2. **立项**：在你的项目目录里开一个会话，说“规划”。project-plan 起草一页设计（目标、非目标、验收标准、任务拆分），你确认一次；之后它写账本和项目契约。
 3. **做**：说“把剩下的做完”。project-next 按顺序取任务、实现、验证、提交、记录，一直做到停点，不用每个任务说一次“继续”。
 4. **验收**：到了要你看的地方它会停下，列出等你验收的任务。你点名回一句，比如“T3.1–T3.5 通过，T3.3 按钮错位”。
@@ -144,6 +154,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 
 | 脚本 | 作用 |
 |---|---|
+| `scripts/install.mjs` | 新机器一条命令装好：检查前提、下载并校验便携 Node、写本地配置、跑 bootstrap、预演、部署（开着的会话照样部署，先列出来）、健康检查；再跑一次不重复下载，计划为空。写给代理的步骤见 [INSTALL.md](INSTALL.md) |
 | `scripts/bootstrap.ps1` / `bootstrap.sh` | 构建 `mcp/project-manager`，按 `mcp-manifest.json` 向 Claude Code 和 Codex 注册，再检查部署前提并跑一次 deploy-kit 的 dry-run |
 | `scripts/deploy-kit.mjs` | 部署套件到用户级。默认 dry-run（只列计划）；`--apply` 先备份、记日志、出错自动回滚；`--rollback <部署 id>`；`--neutral`（测量用的中性档）；`--drill <目录>`（恢复演练）；`--init-local`（本地配置）；`--stage`（测量用的项目级副本） |
 | `scripts/check-kit.mjs` | 只读健康检查，输出 PASS、WARN、FAIL 表；`--report-only` 总是退出 0，部署前用 |
@@ -154,14 +165,13 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 新机器的顺序：
 
 ```powershell
-powershell -NoProfile -File scripts/bootstrap.ps1   # 构建和注册 project-manager
-node scripts/deploy-kit.mjs --init-local             # 本地配置和两个金丝雀目录
-node scripts/deploy-kit.mjs                          # dry-run，看计划
-node scripts/deploy-kit.mjs --apply                  # 先关掉所有 Claude Code 和 Codex 会话
-node scripts/check-kit.mjs                           # 重开两个平台、在 Codex /hooks 信任钩子之后
+node scripts/install.mjs                             # 一条命令装好（--dry-run 只看计划）
+node scripts/check-kit.mjs                           # 重开两个平台、在 Codex /hooks 信任钩子、各跑一次工具调用之后
 ```
 
-套件自己的测试：`tests/kit/` 下每个测试文件用 `node --test tests/kit/<文件全名>` 逐个跑，再跑 `node scripts/lint-kit.mjs --check all`。不用通配：`node --test` 的通配匹配不到文件也退出 0。`deploy-kit.test.mjs` 要在没有别的会话调工具时跑，并且只能在主检出跑（它要用不进 git 的恢复工具）。`check-kit.test.mjs` 跑之前把 Codex 彻底退出，跑的时候也不要有别的 Claude Code 会话或窗口开着：它核对真实的 `~/.claude/settings.json` 前后没有变，别的会话一写这个文件它就失败。
+`install.mjs` 依次调用的就是原来的几步，想一步步来也可以：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1`（构建和注册 project-manager）、`node scripts/deploy-kit.mjs --init-local`（本地配置和两个金丝雀目录）、`node scripts/deploy-kit.mjs`（dry-run）、`node scripts/deploy-kit.mjs --apply`（先关掉所有 Claude Code 和 Codex 会话）。
+
+套件自己的测试：`tests/kit/` 下每个测试文件用 `node --test tests/kit/<文件全名>` 逐个跑，再跑 `node scripts/lint-kit.mjs --check all`。不用通配：`node --test` 的通配匹配不到文件也退出 0。`deploy-kit.test.mjs` 要在没有别的会话调工具时跑，并且只在主检出跑：它最后一条核对真实的用户目录、运行区和项目根目录下各仓库的 `.git/config` 前后没有变，按主检出的本地配置找这些位置。`check-kit.test.mjs` 跑之前把 Codex 彻底退出，跑的时候也不要有别的 Claude Code 会话或窗口开着：它核对真实的 `~/.claude/settings.json` 前后没有变，别的会话一写这个文件它就失败。
 
 ---
 
@@ -221,7 +231,7 @@ git push (git remote get-url origin) <分支>
 | `config/codex/` | Codex 的 `config.fragment.toml`、`hooks.json`、`rules/autoskills.rules` |
 | `config/kit-local.example.json` | 本地配置的字段说明（真实值在不进 git 的 `_private/kit-local.json`） |
 | `hooks/` | 守卫 `guard.mjs`、`session-start.mjs` 和 `hook-config.example.json` |
-| `scripts/` | 部署、检查、pushurl、lint、bootstrap 脚本和三条命令的入口 `autoskills.mjs`；`scripts/lib/` 是共用的目标映射、TOML 定向改写、只读账本读取（`ledger-read.mjs`）、命令在项目里放文件的位置（`run-paths.mjs`），以及长跑驱动（`run/`）和验收包（`accept/`） |
+| `scripts/` | 一条命令的安装器 `install.mjs`，部署、检查、pushurl、lint、bootstrap 脚本，第 0 步恢复工具的副本 `restore.mjs`（部署出错和回滚时用），三条命令的入口 `autoskills.mjs`；`scripts/lib/` 是共用的目标映射、TOML 定向改写、只读账本读取（`ledger-read.mjs`）、命令在项目里放文件的位置（`run-paths.mjs`），以及长跑驱动（`run/`）和验收包（`accept/`） |
 | `tests/kit/` | 套件测试（node:test，夹具全部合成） |
 | `mcp/project-manager/` | 账本 MCP 服务端，1.5.1，3.0 没有改它；工具清单见 [它的 README](mcp/project-manager/README.md)，版本记录见 [CHANGELOG](mcp/project-manager/CHANGELOG.md) |
 | `mcp-manifest.json` | MCP 注册的单一真源，bootstrap 读它 |
@@ -240,7 +250,7 @@ git push (git remote get-url origin) <分支>
 
 | 想知道 | 看哪 |
 |---|---|
-| 怎么装、怎么回滚、钩子坏了怎么恢复 | [docs/deploy.md](docs/deploy.md)、[docs/bootstrap.md](docs/bootstrap.md) |
+| 怎么装、怎么回滚、钩子坏了怎么恢复 | [INSTALL.md](INSTALL.md)（让代理装）、[docs/deploy.md](docs/deploy.md)、[docs/bootstrap.md](docs/bootstrap.md) |
 | 长跑驱动怎么起、怎么停、报告怎么看 | [docs/run.md](docs/run.md) |
 | 验收包长什么样 | [docs/accept.md](docs/accept.md) |
 | 几个窗口同时做 | [docs/manual-parallel.md](docs/manual-parallel.md)，例子在 [docs/windows/finish/](docs/windows/finish/README.md) |
