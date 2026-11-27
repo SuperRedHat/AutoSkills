@@ -58,7 +58,8 @@
 //   the .mjs files of the kit surface. With
 //   --path, exactly the named files and directories. README.md and docs/ are scanned only when named.
 //   legacy never scans files under tests/. Directory walks skip .git, node_modules and the historical
-//   records (ADR-001..005, audit and migration reports in docs/, mcp/*/tests/fixtures/); a file named
+//   records (ADR-001..005, audit and migration reports in docs/, mcp/*/tests/fixtures/, and
+//   scripts/restore.mjs, the step-0 restore tool kept byte for byte); a file named
 //   directly is always scanned.
 //   --git-log <range> runs only the privacy group, over commit messages; a range that starts with - is a
 //   usage error, so it never reaches git as an option. git is called directly with
@@ -107,6 +108,8 @@ const HISTORICAL = [
   /^docs\/adr-00[1-5]-/,
   /^docs\/(?:.*-report.*|audit-.*)\.md$/,
   /^mcp\/[^/]+\/tests\/fixtures\//,
+  // The step-0 restore tool, a byte-for-byte copy of the original (AS3-392); its --only labels name Gemini.
+  /^scripts\/restore\.mjs$/,
 ];
 const WORD_LIST = '_private/privacy-patterns.txt';
 

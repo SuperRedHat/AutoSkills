@@ -122,7 +122,7 @@
 //   customer_data_dirs  the customer-data canary; real folders are added by hand (AS3-121).
 //   runtime, portable_node, projects_root, restore_tool: the runtime area (default <private>/rt), its newest
 //                       node-v*/ Node, the projects root (default the parent of the kit repo) and the step-0
-//                       restore tool.
+//                       restore tool (default <kit repo>/scripts/restore.mjs, the step-0 tool's copy in git).
 // An existing local config is kept: lists only gain entries, set values stay unless --runtime or
 // --projects-root names a new one, deploy_options and other keys stay. Nothing is written when nothing changes.
 //
@@ -507,7 +507,8 @@ export function initLocal({ localConfig, runtime, projectsRoot }) {
   const readonly = findReadonlyDirs(roots.projectsRoot);
   const portable = (runtime || !old.portable_node) ? findPortableNode(roots.runtime) : path.resolve(old.portable_node);
   if (!portable) notes.push(`no node-v*/ Node found under ${slash(roots.runtime)}; portable_node is null`);
-  const restore = old.restore_tool ? path.resolve(old.restore_tool) : path.join(privateDir, 'redesign-2026-10', 'step0', 'restore.mjs');
+  // A set restore_tool stays (an earlier config may name the step-0 original); a new one gets the copy in git.
+  const restore = old.restore_tool ? path.resolve(old.restore_tool) : path.join(KIT_REPO, 'scripts', 'restore.mjs');
   if (!fs.existsSync(restore)) notes.push(`restore tool not found at ${slash(restore)}`);
 
   const fresh = {

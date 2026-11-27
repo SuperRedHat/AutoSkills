@@ -5,8 +5,8 @@
 // root. --apply, --neutral --apply and --rollback keep their records next to the temp local config; the
 // process check is driven by fake process lists (--ignore-pids included). The --stage tests
 // write only to folders under <repo>/_private/stage/ named deploy-kit-test-*, the --drill test only to
-// <repo>/_private/eval/restore-drill-test-*, both removed at the end. The rollback runs the step-0 restore
-// tool (<repo>/_private/redesign-2026-10/step0/restore.mjs, git-excluded). The last test checks that the real
+// <repo>/_private/eval/restore-drill-test-*, both removed at the end. The rollback runs the restore tool in
+// git (<repo>/scripts/restore.mjs, a byte-for-byte copy of the step-0 one). The last test checks that the real
 // target files, the real runtime area and the .git/config of the real repositories are unchanged after the
 // whole file ran.
 import { test, after } from 'node:test';
@@ -34,7 +34,7 @@ const SCRIPT = path.join(REPO, 'scripts', 'deploy-kit.mjs');
 const WIN = process.platform === 'win32';
 const FIXTURES = path.join(REPO, 'tests', 'kit', 'fixtures', 'deploy');
 const STAGE_ROOT = path.join(REPO, '_private', 'stage');
-const RESTORE_TOOL = path.join(REPO, '_private', 'redesign-2026-10', 'step0', 'restore.mjs');
+const RESTORE_TOOL = path.join(REPO, 'scripts', 'restore.mjs');
 
 const temps = [];
 after(() => { for (const t of temps) fs.rmSync(t, { recursive: true, force: true }); });
@@ -153,8 +153,8 @@ function sandbox({ init = true, restore = false } = {}) {
     assert.equal(r.status, 0, r.stderr);
   }
   if (restore) {
-    // --apply and --rollback need the step-0 restore tool; --init-local pointed at one next to the temp config.
-    assert.ok(fs.existsSync(RESTORE_TOOL), `step-0 restore tool missing: ${RESTORE_TOOL}`);
+    // --apply and --rollback need the restore tool; --init-local already points a new config at the copy in git.
+    assert.ok(fs.existsSync(RESTORE_TOOL), `restore tool missing: ${RESTORE_TOOL}`);
     const cfg = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
     cfg.restore_tool = fwd(RESTORE_TOOL);
     fs.writeFileSync(sb.localConfig, `${JSON.stringify(cfg, null, 2)}\n`);
@@ -242,7 +242,7 @@ test('--init-local writes the local config and the two canaries, and keeps owner
   assert.equal(cfg.runtime, fwd(sb.runtime));
   assert.equal(cfg.portable_node, fwd(path.join(sb.runtime, 'node-v1.10.0-win-x64', 'node.exe')));
   assert.equal(cfg.projects_root, fwd(sb.projects));
-  assert.equal(cfg.restore_tool, fwd(path.join(sb.privateDir, 'redesign-2026-10', 'step0', 'restore.mjs')));
+  assert.equal(cfg.restore_tool, fwd(RESTORE_TOOL), 'a new local config points at the restore tool in git');
   assert.equal(cfg.deploy_options, undefined, 'deploy_options is written by --apply, not by --init-local');
   for (const dir of [ro, cu]) assert.ok(fs.readFileSync(path.join(dir, 'README.txt'), 'utf8').length > 0);
   // Only the local config and the canaries were written.
@@ -660,7 +660,10 @@ test('all three roots are redirected; runtime and projects root default to the l
 
 test('unknown options, misplaced options, a missing restore tool and --neutral with options it does not take exit 2', () => {
   const sb = sandbox();
-  // --apply without a restore tool (the sandbox config points to a missing one) is a setup error.
+  // --apply without a restore tool is a setup error: point the sandbox config at a missing one.
+  const cfg = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
+  cfg.restore_tool = fwd(path.join(sb.root, 'missing', 'restore.mjs'));
+  fs.writeFileSync(sb.localConfig, `${JSON.stringify(cfg, null, 2)}\n`);
   for (const args of [['--bogus'], ['--apply'], ['--rollback', 'x'], ['--stage', 'x'], ['--init-local', '--json'],
     ['--neutral', '--expect-clean'], ['--neutral', '--claude-contract', 'inline'], ['--neutral', '--retire-legacy-agents'],
     ['--neutral', '--rollback', '20261030-000000-abcd'], ['--neutral', '--stage', 'x', '--layout', 'project'], ['--neutral', '--drill', 'x'],

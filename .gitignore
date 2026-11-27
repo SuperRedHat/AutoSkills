@@ -33,3 +33,6 @@ __pycache__/
 
 # project-manager MCP ledger state (local only: it records the owner's own words and must not reach the public remote)
 .claude/state/
+
+# AutoSkills local state (local config, runtime area, deploy records): never in git
+/_private/
