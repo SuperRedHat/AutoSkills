@@ -1,7 +1,9 @@
 // Tests for scripts/install.mjs (node:test, zero dependencies). Nothing here touches the network or the real
 // user directory: the command-line runs pass --skip-register (nothing is built or registered) and --home,
 // --runtime, --projects-root and --local-config pointing into an OS temp dir; the portable Node is either a
-// fake folder or a small zip made here and checked against its own hash through the exported function.
+// fake folder or a small zip made here and checked against its own hash through the exported function. Two
+// tests read files in the main checkout's git-excluded _private/ (the step-0 restore tool, the real portable
+// Node zip) and skip where they are missing.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,11 +13,21 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  PORTABLE_NODE, MIN_NODE_MAJOR, parseCli, preflight, ensurePortableNode, optionArgs, runtimeFor, UsageError, StepError,
+  PORTABLE_NODE, MIN_NODE_MAJOR, parseCli, preflight, ensurePortableNode, optionArgs, runtimeFor, runningAgentsNote,
+  renameWithRetry, UsageError, StepError,
 } from '../../scripts/install.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPT = path.join(REPO, 'scripts', 'install.mjs');
+const DEPLOY_KIT = path.join(REPO, 'scripts', 'deploy-kit.mjs');
+// The main checkout (a worktree shares its .git): its git-excluded _private/ holds the step-0 original of the
+// restore tool and, on the owner's machine, the real portable Node zip. Both are only read.
+const MAIN_CHECKOUT = (() => {
+  const r = spawnSync('git', ['-C', REPO, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+  return r.status === 0 ? path.dirname(r.stdout.trim()) : REPO;
+})();
+const STEP0_RESTORE = path.join(MAIN_CHECKOUT, '_private', 'redesign-2026-10', 'step0', 'restore.mjs');
+const REAL_NODE_ZIP = path.join(MAIN_CHECKOUT, '_private', 'rt', 'downloads', PORTABLE_NODE.archive);
 const WIN = process.platform === 'win32';
 const WINDOWS_ONLY = WIN ? false : 'Windows only';
 const TAR = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -100,9 +112,54 @@ test('the pinned portable Node matches scripts/bootstrap.ps1', () => {
 });
 
 test('the restore tool in git is the step-0 original byte for byte', (t) => {
-  const original = path.join(REPO, '_private', 'redesign-2026-10', 'step0', 'restore.mjs');
-  if (!fs.existsSync(original)) { t.skip('the step-0 original is only in the owner\'s main checkout'); return; }
-  assert.equal(sha256(path.join(REPO, 'scripts', 'restore.mjs')), sha256(original));
+  if (!fs.existsSync(STEP0_RESTORE)) { t.skip('the step-0 original is only in the owner\'s main checkout'); return; }
+  assert.equal(sha256(path.join(REPO, 'scripts', 'restore.mjs')), sha256(STEP0_RESTORE));
+});
+
+test('deploy-kit --init-local points a new config at the restore tool in git and keeps a set one', () => {
+  const sb = sandbox({ node: false });
+  const init = () => spawnSync(process.execPath, [DEPLOY_KIT, '--init-local', '--runtime', sb.runtime, '--projects-root', sb.projects,
+    '--local-config', sb.localConfig], { encoding: 'utf8' });
+  let r = init();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(sb.localConfig, 'utf8')).restore_tool, fwd(path.join(REPO, 'scripts', 'restore.mjs')));
+  const other = fwd(path.join(sb.root, 'elsewhere', 'restore.mjs'));
+  const cfg = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
+  cfg.restore_tool = other;
+  fs.writeFileSync(sb.localConfig, `${JSON.stringify(cfg, null, 2)}\n`);
+  r = init();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(sb.localConfig, 'utf8')).restore_tool, other, 'a set restore_tool stays');
+});
+
+test('runningAgentsNote lists Claude Code and Codex processes, or says why it cannot', () => {
+  const list = [
+    { pid: 11, name: 'claude.exe', command_line: 'claude' },
+    { pid: 12, name: 'notepad.exe', command_line: 'notepad' },
+    { pid: 13, name: 'node.exe', command_line: 'node node_modules/@openai/codex/bin/codex.js' },
+  ];
+  const note = runningAgentsNote(() => list);
+  assert.match(note, /2 Claude Code or Codex process\(es\) running/);
+  assert.match(note, /claude\.exe \(pid 11\)/);
+  assert.match(note, /node\.exe \(pid 13\)/);
+  assert.doesNotMatch(note, /notepad/);
+  assert.equal(runningAgentsNote(() => [list[1]]), null);
+  assert.match(runningAgentsNote(() => { throw new Error('no CIM'); }), /cannot list the running processes \(no CIM\)/);
+});
+
+test('renameWithRetry waits out a short lock and gives up on other errors', () => {
+  let calls = 0;
+  const flaky = () => { calls += 1; if (calls < 3) throw Object.assign(new Error('busy'), { code: 'EPERM' }); };
+  renameWithRetry('a', 'b', { rename: flaky, waitMs: 1 });
+  assert.equal(calls, 3);
+  calls = 0;
+  const missing = () => { calls += 1; throw Object.assign(new Error('gone'), { code: 'ENOENT' }); };
+  assert.throws(() => renameWithRetry('a', 'b', { rename: missing, waitMs: 1 }), StepError);
+  assert.equal(calls, 1, 'no retry on ENOENT');
+  calls = 0;
+  const locked = () => { calls += 1; throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+  assert.throws(() => renameWithRetry('a', 'b', { rename: locked, tries: 4, waitMs: 1 }), StepError);
+  assert.equal(calls, 4);
 });
 
 test('parseCli: defaults, paths and usage errors', () => {
@@ -176,8 +233,7 @@ test('ensurePortableNode: a download with the wrong hash is deleted and nothing 
   await assert.rejects(ensurePortableNode({ runtime, fetchFile }), (e) => e instanceof StepError && /SHA-256 mismatch/.test(e.message));
   assert.ok(fetched, 'the download was attempted');
   assert.equal(fs.existsSync(fetched), false, 'the bad download is deleted');
-  assert.equal(fs.existsSync(path.join(runtime, PORTABLE_NODE.dir)), false);
-  assert.deepEqual(leftovers(runtime), []);
+  assert.equal(fs.existsSync(runtime), false, 'a runtime area the failed fetch created is removed again');
 });
 
 test('ensurePortableNode: a zip with the expected hash is unpacked into place, from a file or a download', { skip: WIN && fs.existsSync(TAR) ? false : 'needs Windows tar.exe' }, async () => {
@@ -207,10 +263,14 @@ test('a fresh install runs end to end, and a second run changes nothing', { skip
   const sb = sandbox();
   const r1 = run(sb.args);
   assert.equal(r1.status, 0, `${r1.stdout}\n${r1.stderr}`);
+  assert.match(r1.stdout, /is already there/);
   assert.match(r1.stdout, /deploy-kit: deploy id \S+/);
+  assert.match(r1.stdout, /check-kit: \d+ PASS, \d+ WARN, \d+ FAIL/, 'check-kit ran');
   assert.match(r1.stdout, /AutoSkills is installed/);
-  assert.match(r1.stdout, /roll back with/);
-  assert.match(r1.stdout, /\/hooks/);
+  // The installer's own summary, not deploy-kit's lines.
+  assert.match(r1.stdout, /^roll back with \(in .+\): node scripts\/deploy-kit\.mjs --rollback \S+/m);
+  assert.match(r1.stdout, /^Left for you:$/m);
+  assert.match(r1.stdout, /^ {2}2\. Codex: open \/hooks/m);
   const cfg = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
   assert.equal(cfg.restore_tool, fwd(path.join(REPO, 'scripts', 'restore.mjs')));
   assert.equal(cfg.portable_node, fwd(path.join(sb.runtime, PORTABLE_NODE.dir, 'node.exe')));
@@ -221,9 +281,38 @@ test('a fresh install runs end to end, and a second run changes nothing', { skip
   const before = treeHash(sb.home);
   const r2 = run(sb.args);
   assert.equal(r2.status, 0, `${r2.stdout}\n${r2.stderr}`);
+  assert.match(r2.stdout, /\[ok\] the local config names /);
   assert.match(r2.stdout, /the plan is empty/);
   assert.match(r2.stdout, /nothing new to deploy/);
   assert.deepEqual(treeHash(sb.home), before, 'the second run changes nothing in the home');
+  // A dry run with a local config in place plans through deploy-kit and still writes nothing.
+  const all = treeHash(sb.root);
+  const r3 = run([...sb.args, '--dry-run']);
+  assert.equal(r3.status, 0, `${r3.stdout}\n${r3.stderr}`);
+  assert.match(r3.stdout, /deploy-kit: dry-run, nothing is written/);
+  assert.match(r3.stdout, /dry run done: nothing was changed/);
+  assert.deepEqual(treeHash(sb.root), all, 'the dry run wrote nothing');
+});
+
+test('a fresh install from the real portable Node zip checks, unpacks and deploys it', { skip: WIN && fs.existsSync(REAL_NODE_ZIP) ? false : 'needs Windows and the real zip in the main checkout\'s _private/rt/downloads/' }, () => {
+  const sb = sandbox({ node: false });
+  const zipBefore = sha256(REAL_NODE_ZIP);
+  const r1 = run([...sb.args, '--node-zip', REAL_NODE_ZIP]);
+  assert.equal(r1.status, 0, `${r1.stdout}\n${r1.stderr}`);
+  assert.match(r1.stdout, new RegExp(`\\[done\\] .+ checked \\(SHA-256 ${PORTABLE_NODE.sha256}\\) and unpacked to `));
+  const exe = path.join(sb.runtime, PORTABLE_NODE.dir, 'node.exe');
+  const v = spawnSync(exe, ['-v'], { encoding: 'utf8' });
+  assert.equal(v.stdout.trim(), `v${PORTABLE_NODE.version}`);
+  assert.equal(JSON.parse(fs.readFileSync(sb.localConfig, 'utf8')).portable_node, fwd(exe));
+  assert.deepEqual(leftovers(sb.runtime), []);
+  assert.match(r1.stdout, /deploy-kit: deploy id \S+/);
+  assert.match(r1.stdout, /check-kit: \d+ PASS, \d+ WARN, \d+ FAIL/);
+  assert.match(r1.stdout, /^roll back with \(in .+\): node scripts\/deploy-kit\.mjs --rollback \S+/m);
+  assert.equal(sha256(REAL_NODE_ZIP), zipBefore, 'the --node-zip file is only read');
+  const r2 = run(sb.args);
+  assert.equal(r2.status, 0, `${r2.stdout}\n${r2.stderr}`);
+  assert.match(r2.stdout, /\[ok\] the local config names /);
+  assert.match(r2.stdout, /the plan is empty/);
 });
 
 test('a portable Node zip with the wrong hash stops the install before anything is written', { skip: WINDOWS_ONLY }, () => {
@@ -233,11 +322,10 @@ test('a portable Node zip with the wrong hash stops the install before anything 
   const r = run([...sb.args, '--node-zip', bogus]);
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /SHA-256 mismatch/);
-  assert.equal(fs.existsSync(path.join(sb.runtime, PORTABLE_NODE.dir)), false);
+  assert.equal(fs.existsSync(sb.runtime), false, 'no runtime area, no portable Node');
   assert.equal(fs.existsSync(sb.localConfig), false, 'no local config');
   assert.deepEqual(treeHash(sb.home), {}, 'nothing deployed');
   assert.ok(fs.existsSync(bogus), 'the --node-zip file stays');
-  assert.deepEqual(leftovers(sb.runtime), []);
 });
 
 test('--dry-run writes nothing', { skip: WINDOWS_ONLY }, () => {

@@ -11,7 +11,10 @@
 //   3. node scripts/deploy-kit.mjs --init-local: the local config and the two canaries under _private/. A
 //      new config points restore_tool at scripts/restore.mjs.
 //   4. scripts/bootstrap.ps1 (Windows PowerShell, -ExecutionPolicy Bypass for that process only): build and
-//      register the project-manager MCP server with the CLIs found. Skipped with --skip-register.
+//      register the project-manager MCP server with the CLIs found. Skipped with --skip-register. The
+//      registration (~/.claude.json, ~/.codex/config.toml, through the CLIs) is outside deploy-kit's backup;
+//      a rollback leaves it, claude mcp remove project-manager -s user and codex mcp remove project-manager
+//      undo it.
 //   5. node scripts/deploy-kit.mjs --dry-run, then --apply --allow-running, both with the deploy_options the
 //      local config records. The owner chose to let running Claude Code and Codex sessions through
 //      (2026-11-27): they are listed before the apply and need a restart afterwards. deploy-kit keeps its
@@ -162,12 +165,38 @@ export function runtimeFor({ runtime, localConfig }, config = readConfig(localCo
   return path.join(path.dirname(localConfig), 'rt');
 }
 
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const MANUAL_DOWNLOAD = `download ${PORTABLE_NODE.url} by hand (a browser works behind a proxy) and run this again with --node-zip <the file>`;
+
 async function download(url, dest) {
-  const res = await fetch(url);
-  if (!res.ok) throw new StepError(`download failed: ${url} answered ${res.status} ${res.statusText}`);
+  let res;
+  let body;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    if (res.ok) body = Buffer.from(await res.arrayBuffer());
+  } catch (e) {
+    // Network errors, DNS, proxies (fetch does not read HTTPS_PROXY) and the timeout end here.
+    throw new StepError(`cannot download ${url} (${e.cause?.code || e.cause?.message || e.name}: ${e.message}); ${MANUAL_DOWNLOAD}`);
+  }
+  if (!res.ok) throw new StepError(`download failed: ${url} answered ${res.status} ${res.statusText}; ${MANUAL_DOWNLOAD}`);
   const part = `${dest}.part`;
-  fs.writeFileSync(part, Buffer.from(await res.arrayBuffer()));
+  fs.writeFileSync(part, body);
   fs.renameSync(part, dest);
+}
+
+/** renameSync that waits out a short lock (a virus scanner reading the fresh files: EPERM, EBUSY, EACCES). */
+export function renameWithRetry(from, to, { tries = 10, waitMs = 500, rename = fs.renameSync } = {}) {
+  for (let i = 1; ; i++) {
+    try {
+      rename(from, to);
+      return;
+    } catch (e) {
+      if (i >= tries || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
+        throw new StepError(`cannot move ${from} to ${to} (${e.code || e.message}); close programs that may hold it (a virus scan) and run this again`);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+    }
+  }
 }
 
 function extractZip(zip, dest) {
@@ -203,9 +232,11 @@ export async function ensurePortableNode({ runtime, config = null, nodeZip, dryR
   if (dryRun) return { status: 'would-fetch', exe, source };
   if (nodeZip && !fs.existsSync(nodeZip)) throw new StepError(`--node-zip ${nodeZip} does not exist`);
 
+  const runtimeIsNew = !fs.existsSync(runtime);
   fs.mkdirSync(runtime, { recursive: true });
   const work = path.join(runtime, `.install-${process.pid}`);
   fs.mkdirSync(work, { recursive: true });
+  let done = false;
   try {
     let zip = nodeZip;
     if (!zip) {
@@ -220,9 +251,12 @@ export async function ensurePortableNode({ runtime, config = null, nodeZip, dryR
     extractZip(zip, unpacked);
     const got = path.join(unpacked, expected.dir, 'node.exe');
     if (!fs.existsSync(got)) throw new StepError(`the archive has no ${expected.dir}/node.exe`);
-    fs.renameSync(path.join(unpacked, expected.dir), target);
+    renameWithRetry(path.join(unpacked, expected.dir), target);
+    done = true;
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
+    // A failed first fetch leaves no empty runtime area behind.
+    if (!done && runtimeIsNew && fs.existsSync(runtime) && fs.readdirSync(runtime).length === 0) fs.rmdirSync(runtime);
   }
   return { status: 'installed', exe, source };
 }
@@ -234,6 +268,20 @@ export function optionArgs(config) {
   if (o.claude_contract === 'import' || o.claude_contract === 'inline') out.push('--claude-contract', o.claude_contract);
   if (o.retire_legacy_agents === true) out.push('--retire-legacy-agents');
   return out;
+}
+
+/**
+ * The note printed before the apply: which Claude Code and Codex processes run (the owner let them through,
+ * 2026-11-27), or why the list is missing. Reads only.
+ * @param {() => {pid: number, name: string, command_line?: string}[]} [lister]
+ * @returns {string|null} null when none runs
+ */
+export function runningAgentsNote(lister = listProcesses) {
+  let agents;
+  try { agents = lister().filter(isAgentProcess); } catch (e) { return `[note] cannot list the running processes (${e.message}); the deploy goes ahead (--allow-running)`; }
+  if (!agents.length) return null;
+  return `[note] ${agents.length} Claude Code or Codex process(es) running, this session included: ${agents.map((p) => `${p.name} (pid ${p.pid})`).join(', ')}\n`
+    + '       the deploy goes ahead (--allow-running); they read the new kit only after a restart.';
 }
 
 function rootArgs(opts, { home = true } = {}) {
@@ -335,12 +383,8 @@ export async function install(opts) {
   } else {
     if (!opts.home) {
       // The owner let running sessions through (2026-11-27); list them so the user knows what to restart.
-      let agents = null;
-      try { agents = listProcesses().filter(isAgentProcess); } catch (e) { say(`[note] cannot list the running processes (${e.message})`); }
-      if (agents?.length) {
-        say(`[note] ${agents.length} Claude Code or Codex process(es) running, this session included: ${agents.map((p) => `${p.name} (pid ${p.pid})`).join(', ')}`);
-        say('       the deploy goes ahead (--allow-running); they read the new kit only after a restart.');
-      }
+      const note = runningAgentsNote();
+      if (note) say(note);
     }
     const r = runNode(DEPLOY_KIT, ['--apply', '--allow-running', ...rootArgs(opts), ...options]);
     if (r.status !== 0) throw new StepError(`deploy-kit --apply exited ${r.status} (see above; a failed apply rolls itself back)`);
