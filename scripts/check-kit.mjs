@@ -33,7 +33,10 @@
 //   2. Versions: Claude Code, the Codex desktop app (Appx package) and the codex.exe inside it, the codex that
 //      PATH resolves to (WARN when it is the npm package or older than the desktop app's), the system and the
 //      portable Node, git, and the SHA-256 of the deployed project-manager dist/index.js (1.5.1 starts with
-//      dfe5f8a6; another build is a WARN, a missing one a FAIL). A missing tool is a WARN.
+//      dfe5f8a6; another build is a WARN, a missing one a FAIL). The build is ~/.claude/mcp-project-manager's
+//      when that exists, else the script the Claude (~/.claude.json mcpServers) or Codex (config.toml
+//      mcp_servers) registration names, as on a machine set up with scripts/install.mjs (AS3-396). A missing
+//      tool is a WARN.
 //   3. Skill copies and agent definitions (v2 §3.6, ADR-006 §2.7), compared by name across ~/.claude/skills,
 //      ~/.agents/skills, ~/.codex/skills, ~/.gemini/skills, ~/.codex/agents/skills and ~/.workflow-core/skills:
 //      the 7 kit skills in ~/.claude/skills and ~/.agents/skills each equal to the repo folder (file set and
@@ -210,6 +213,34 @@ export function tomlStrings(raw) {
     else { try { out.push(JSON.parse(`"${m[1]}"`)); } catch { out.push(m[1]); } }
   }
   return out;
+}
+
+const isScript = (a) => typeof a === 'string' && /\.[cm]?js$/i.test(a);
+
+/**
+ * The project-manager build to check: ~/.claude/mcp-project-manager/dist/index.js when it exists (the batch 1
+ * layout), else the first existing script that the Claude registration (top-level mcpServers of
+ * ~/.claude.json) or the Codex one (mcp_servers in config.toml) runs; bootstrap registers
+ * <kit repo>/mcp/project-manager/dist/index.js on a new machine (AS3-396). Reads only.
+ * @param {{pmServer: string, claudeJson: string, codexConfig: string}} t
+ * @returns {{file: string, via: string|null}} via names the registration, null for the fixed place
+ */
+export function pmBuildFile(t) {
+  const fixed = path.join(t.pmServer, 'dist', 'index.js');
+  if (isFile(fixed)) return { file: fixed, via: null };
+  const found = [];
+  try {
+    const j = JSON.parse(fs.readFileSync(t.claudeJson, 'utf8').replace(/^\uFEFF/, ''));
+    const e = PM_SERVER_NAMES.map((n) => j?.mcpServers?.[n]).find((x) => x && typeof x === 'object');
+    if (Array.isArray(e?.args)) found.push(...e.args.filter(isScript).map((a) => ({ file: path.resolve(a), via: 'the Claude registration' })));
+  } catch { /* no ~/.claude.json, or not JSON */ }
+  try {
+    const text = fs.readFileSync(t.codexConfig, 'utf8');
+    const kvs = keyValues(text);
+    const name = PM_SERVER_NAMES.find((n) => kvs.some((e) => e.path[0] === 'mcp_servers' && e.path[1] === n));
+    if (name) found.push(...tomlStrings(getValue(text, ['mcp_servers', name, 'args'])).filter(isScript).map((a) => ({ file: path.resolve(a), via: 'the Codex registration' })));
+  } catch { /* no config.toml, or not TOML */ }
+  return found.find((f) => isFile(f.file)) ?? { file: fixed, via: null };
 }
 
 /** The tokens of a command line: double-quoted parts without their quotes, the rest split at spaces. */
@@ -724,15 +755,16 @@ export function versionChecks(ctx, sec, { facts, env = process.env, run = runVer
       sec[v.ok ? 'pass' : 'warn']('version.git', 'git', v.ok ? `${v.out} (${s(git)})` : `${s(git)} --version failed (${v.error})`);
     }
 
-    const dist = path.join(ctx.t.pmServer, 'dist', 'index.js');
+    const { file: dist, via } = pmBuildFile(ctx.t);
     let buf = null;
     try { buf = fs.readFileSync(dist); } catch { /* missing */ }
     const item = 'project-manager build (dist/index.js)';
-    if (buf === null) sec.fail('version.project-manager', item, `${s(dist)} does not exist`, `install project-manager ${PM_VERSION}: scripts/bootstrap.ps1 (or bootstrap.sh)`);
+    const where = via ? ` (${via}: ${s(dist)})` : '';
+    if (buf === null) sec.fail('version.project-manager', item, `${s(dist)} does not exist, and no Claude or Codex registration points to an existing build`, `install project-manager ${PM_VERSION}: scripts/bootstrap.ps1 (or bootstrap.sh)`);
     else {
       const h = sha256(buf);
-      if (h.startsWith(PM_SHA256_PREFIX)) sec.pass('version.project-manager', item, `${PM_VERSION} (sha256 ${h.slice(0, 16)}...)`);
-      else sec.warn('version.project-manager', item, `sha256 ${h.slice(0, 16)}... is not ${PM_VERSION} (${PM_SHA256_PREFIX}...): batch 1 expects ${PM_VERSION}`);
+      if (h.startsWith(PM_SHA256_PREFIX)) sec.pass('version.project-manager', item, `${PM_VERSION} (sha256 ${h.slice(0, 16)}...)${where}`);
+      else sec.warn('version.project-manager', item, `sha256 ${h.slice(0, 16)}... is not ${PM_VERSION} (${PM_SHA256_PREFIX}...): batch 1 expects ${PM_VERSION}${where}`);
     }
   } finally {
     if (codexHome) fs.rmSync(codexHome, { recursive: true, force: true });
