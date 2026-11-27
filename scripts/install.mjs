@@ -254,7 +254,10 @@ export async function ensurePortableNode({ runtime, config = null, nodeZip, dryR
     renameWithRetry(path.join(unpacked, expected.dir), target);
     done = true;
   } finally {
-    fs.rmSync(work, { recursive: true, force: true });
+    // Retries, so a virus scanner still reading fresh files does not replace the real error with EBUSY.
+    try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) {
+      console.error(`install: could not remove ${work} (${e.code || e.message}); delete it by hand`);
+    }
     // A failed first fetch leaves no empty runtime area behind.
     if (!done && runtimeIsNew && fs.existsSync(runtime) && fs.readdirSync(runtime).length === 0) fs.rmdirSync(runtime);
   }
