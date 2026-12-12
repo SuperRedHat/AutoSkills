@@ -37,7 +37,7 @@ description: 用户本人回复待验收任务或说"验收""通过""驳回"时�
 
 ## 5. 推进
 - 只用 1.5.1 允许的两条迁移：awaiting_manual_acceptance→done（通过），awaiting_manual_acceptance→in_progress（驳回）。不在这里调 `close_task`、`close_tasks`、`reopen_task`。
-- 一次 `update_tasks` 批量提交，每条带上第 4 步拼好的 notes。
+- 一次 `update_tasks` 批量提交，每条带上第 4 步拼好的 notes。Codex 可同轮独立读取各项，再逐项核对状态和原话，排除读取失败或状态有变的项并报告；按实际写入结果继续第 6 步。
 - `update_tasks` 允许部分成功：逐条读返回的 success 和 error；失败的不换别的迁移绕过，在报告里写明原因。
 - 驳回：notes 里除了原话，再写一句要改什么，标"理解"，和原话分开。返工回到 project-next 的循环里做，不在本技能里改代码。
 - 用户说某个任务不做了、被别的任务取代，或要返工已完成的任务：属于需求变更，原话照记，转 project-plan 第 5 步处理。
