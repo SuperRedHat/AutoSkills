@@ -1,6 +1,6 @@
 ---
 name: project-feedback
-description: 处理用户本人的验收和反馈，可以批量（如"T3.1–T3.5 通过""T3.3 不行，按钮错位"）：通过的改成完成，驳回的退回返工，逐字记下原话、会话 id 和时间，部分失败逐条报告，处理完接着做。用户回复待验收任务，或说"验收""通过""驳回"时使用。
+description: 用户本人回复待验收任务或说"验收""通过""驳回"时，逐项记原话、处理单项或批量反馈，再继续循环。
 ---
 
 # /project-feedback — 处理用户的验收和反馈
@@ -23,7 +23,7 @@ description: 处理用户本人的验收和反馈，可以批量（如"T3.1–T3
 - 消息里看不出指哪些任务时，不推进：列出待验收任务，请用户点名。
 
 ## 3. 解析范围
-- 用 `get_all_tasks(status="awaiting_manual_acceptance")` 取待验收任务；解析区间时再用一次不带 status 的 `get_all_tasks` 取全量。
+- 点名用 `get_task_by_id`，要列待验收才用 `get_all_tasks(status="awaiting_manual_acceptance")`。区间用一次 `get_all_tasks`，Codex 在工具内按原序截取区间，只返回 id、状态和 stage_gate。无法预处理时核对完整列表，结果截断或顺序不明时先补齐，不能按编号猜。
 - 点名或列举（"T3.1、T3.3 通过"）：就是这几个。
 - 区间（"T3.1–T3.5"，也认 -、~、到、至）：在全量列表里按账本顺序（创建顺序）取两端之间的任务，含两端。端点在账本里不存在时不推进，请用户确认。
 - 不点名的"都通过""全部通过"：只指本会话里已经列给用户的那批待验收任务；本会话没列过，就先列出来请用户点名。
@@ -33,7 +33,7 @@ description: 处理用户本人的验收和反馈，可以批量（如"T3.1–T3
 ## 4. 记原话
 - 引文逐字照抄用户消息：不翻译、不概括、不改错字、不补标点。消息太长时只截取和这些任务有关的连续原句，标"节选"。
 - 每个任务一段：`验收 <时间> 会话 <id>：「<原话>」`；驳回写成 `驳回 <时间> 会话 <id>：「<原话>」`。
-- `update_tasks` 的 notes 会整段覆盖原 notes：先用 `get_task_by_id` 读出原 notes，把新的一段接在后面，整段一起传。
+- `update_tasks` 的 notes 会整段覆盖原 notes：写前用 `get_task_by_id` 核实最新状态和原 notes，逐项追加后整段传回。Codex 可在工具内拼接，避免把历史原文来回抄写。状态有变先重新判断。
 
 ## 5. 推进
 - 只用 1.5.1 允许的两条迁移：awaiting_manual_acceptance→done（通过），awaiting_manual_acceptance→in_progress（驳回）。不在这里调 `close_task`、`close_tasks`、`reopen_task`。

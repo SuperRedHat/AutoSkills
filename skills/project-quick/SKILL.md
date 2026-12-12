@@ -1,6 +1,6 @@
 ---
 name: project-quick
-description: 小事快修：只在没有进行中的任务和本轮循环时用，并且要同时满足三个前提：不碰门禁和接口、一次提交就能回滚、不需要重型套件。前提由代理自己判断，有一条不满足就用 create_tasks 转成正式任务。快修照样验证、提交、记录。运行中报的 bug 记进账本，按循环处理，不用本技能。用户说"顺手修一下""小改一下""快修"时使用。
+description: '"顺手修一下""小改一下""快修"时用。只在没有进行中的任务和循环时快修，检查门禁、接口、回滚和验证条件。'
 ---
 
 # /project-quick — 小事快修
@@ -9,7 +9,7 @@ description: 小事快修：只在没有进行中的任务和本轮循环时用�
 
 ## 1. 能不能用
 - 本会话还没调过时，用主检出的绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files；读项目契约（仓库根目录的 AGENTS.md）里的只读目录、默认验证命令和重型套件。
-- 用 `get_all_tasks(status="in_progress")` 和 `get_all_tasks(status="auto_verified")` 看有没有进行中的任务；本会话正在跑 project-next 的循环或 /goal 也算进行中。
+- 用 `get_all_tasks(status="in_progress")` 和 `get_all_tasks(status="auto_verified")` 看有没有进行中的任务，Codex 只返回匹配的 id 和状态；本会话正在跑 project-next 的循环或 /goal 也算进行中。
 - 有进行中的任务或循环时不快修：用 `create_tasks` 把这件事记成任务（字段按 project-plan 第 3 步，notes 写用户原话），交给循环处理；不在本轮范围内的，在 notes 写"本轮范围外，待用户安排"，不擅自扩大范围。
 - 没有账本时照样可以快修，第 4 步的记录写进提交说明，并在汇报里写"未入账本"。
 

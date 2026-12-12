@@ -1,6 +1,6 @@
 ---
 name: project-status
-description: 只读看进度：完成率、在做什么、卡在哪、等用户验收的任务（带 review_checklist）、预计还要多久（标明是估计）。只调读工具，不写账本，不改文件。用户说"进度""状态""看板""还剩多少""status"时使用。
+description: 只读查看"进度""状态""看板""还剩多少""status"，列出阻塞、待验收清单和时间估计。
 ---
 
 # /project-status — 只读进度
@@ -12,8 +12,8 @@ description: 只读看进度：完成率、在做什么、卡在哪、等用户�
 - 在循环中被问到进度时，简短答完接着做，不取消正在执行的目标。
 
 ## 1. 读
-- `get_project_context`：tasks_summary 里的 metrics（raw 和 active 完成率）、by_status、awaiting_acceptance（含 review_checklist）、next_task 和 next_task_blocked_reason；in_progress_tasks；current_focus；recent_logs。
-- 要看依赖或 notes 时用 `get_all_tasks`；估计时间用 `get_logs(kind="task_transition", n=50)`。
+- 简报先用 `get_project_context(max_recent_events=0, include_full_in_progress=false)`。看 tasks_summary 的 metrics、by_status、awaiting_acceptance（含 review_checklist）、next_task、next_task_blocked_reason 和 current_focus。此时 in_progress_tasks 为空，按 by_status 判断是否需用 `get_all_tasks(status="in_progress")` 补查。只问单项用 `get_task_by_id`。
+- Codex 先在工具内筛出显示字段、阻塞原因和验收清单。查依赖按 id 追踪；需要全局诊断时用任务索引。估时用 `get_logs(kind="task_transition", n=50)`，只返回配对后的样本数和中位数。示例见相邻技能 `../project-next/codex-read.md`。不能预处理时用相同的读工具逐项核对。
 
 ## 2. 判断
 - 在做什么：in_progress 的任务；current_focus 没过期时附上它的 summary。
