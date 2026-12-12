@@ -1,6 +1,6 @@
 ---
 name: project-resume
-description: 在新会话里，或用户说"继续""继续项目""接着上次的做""resume"时使用。先对一遍 git 和账本，补记已提交但账本没记的，接着做卡在 in_progress 的任务，然后按自主契约的循环做到停点。
+description: 接续已有项目时用。新会话恢复或说"继续""继续项目""接着上次的做""resume"时，先对账再进入任务循环。
 ---
 
 # /project-resume — 对账后接着做
@@ -8,14 +8,14 @@ description: 在新会话里，或用户说"继续""继续项目""接着上次�
 恢复只是循环的入口：对完账就进入 project-next 的同一个循环，不停在摘要上。循环、停点和证据规则以自主契约为准。
 
 ## 1. 核对项目
-- 用主检出的绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 会返回"run /project-init""Run /project-design first"这类提示：这些已过时，一律改用 project-plan。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明改用 project-plan -->
-- 核对仓库、分支、worktree 和本轮目标；读项目契约（仓库根目录的 AGENTS.md）。用户给了范围、预算或截止时间，一并记下。
+- 本会话已核对同一主检出就复用；首次或项目切换时用主检出绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 会返回"run /project-init""Run /project-design first"这类提示：这些已过时，一律改用 project-plan。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明改用 project-plan -->
+- 核对仓库、分支、worktree 和本轮目标；复用已加载的项目契约，缺失或变更时补读根目录 AGENTS.md。用户给了范围、预算或截止时间，一并记下。
 
 ## 2. 对账（git 和账本）
 - 驱动自己起的会话（提示词里写着"这是无人值守的运行"）不做下面两条。
 - 先看有没有长跑在跑（和下面读 git 的命令一起查）：`<主检出>/.autoskills/run.lock` 不在，就没有。在的话，照 project-next 目录的 `long-run.md` 里“核对锁”一段核对。`driver alive True`（或者一直是 `Unknown`）：本会话只读，不写账本，不改工作目录，不接着做任务；告诉用户运行名和开始时间（`Unknown` 时说锁读不清楚），看进度、停下它的做法也在那一页。`driver alive False`：驱动已经不在了，这是它被强行结束时留下的锁；告诉用户，不删它，照常对账。用户说删，照那一页“核对锁”一节的规矩先再核对一次。
 - 长跑停了以后第一次对账：`.autoskills/runs/` 下最新一次驱动的运行目录（名字是时间）里的 `report.md` 比账本最后一条日志新，就读一遍，把复验没过的、受阻的照实告诉用户，并用 `add_log` 记下读过的运行名。那个目录里没有 `report.md` 的，是驱动被强行结束了：它留在工作目录里的半截改动，照下面“不是本轮产生的未提交改动”那一条处理。
-- 读账本：`get_project_context`（含 in_progress_tasks 和最近日志），需要全量时用 `get_all_tasks`。
+- 读 `get_project_context(max_recent_events=1)`，取进行中任务、最近日志、状态统计和下一任务。Codex 只输出对账所需的字段。按状态补查 auto_verified，按 id 补任务和依赖。比对提交时按需扩查 `get_logs`，一条日志不能证明某提交没记过。
 - 读 git：`git status --short`，以及说明里带任务 id 的提交（如 `git log --oneline -n 50`）。
 - 有提交但账本没记的（提交说明里有任务 id，notes 和日志里都没有这个提交号），用 `add_log` 补记提交号和对应任务；状态不跟着改，证据要在本会话重新验证后才算。
 - 工作区里不是本轮产生的未提交改动，不丢弃、不覆盖；记下来，和当前任务无关的就不动。

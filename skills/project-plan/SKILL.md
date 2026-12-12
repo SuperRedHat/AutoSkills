@@ -1,6 +1,6 @@
 ---
 name: project-plan
-description: 项目级规划：目标、非目标、验收标准、本人验收点、风险等级和任务拆分；新项目顺带写 PRD、架构和项目契约，需求变更时评估影响并改任务；最后输出一段能直接粘贴的 /goal。用户说"规划""立项""拆任务""需求变了""改计划"，或项目还没有账本时使用。
+description: '"规划""立项""拆任务""需求变了""改计划"或项目还没有账本时用。确认项目设计、拆任务、给出 /goal。'
 ---
 
 # /project-plan — 项目级规划
@@ -8,9 +8,9 @@ description: 项目级规划：目标、非目标、验收标准、本人验收�
 整个技能只在一处停下来：项目级设计请用户确认（契约规定这件事由用户处理）。确认后落盘、写项目契约、输出 /goal，都不再请求确认。循环、停点和证据规则以自主契约为准，这里只写在 project-manager 1.5.1 上的具体做法。小项目一页就够。
 
 ## 1. 开始
-- 用主检出的绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 的 `set_project_dir` 返回"run /project-init to create"，`get_project_info` 和 `get_prd` 返回"Run /project-init first"，`get_architecture` 返回"Run /project-design first"：这些提示已过时，一律由 project-plan 处理。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明由 project-plan 处理 -->
+- 本会话已核对同一主检出就复用；首次或项目切换时用主检出绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 的 `set_project_dir` 返回"run /project-init to create"，`get_project_info` 和 `get_prd` 返回"Run /project-init first"，`get_architecture` 返回"Run /project-design first"：这些提示已过时，一律由 project-plan 处理。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明由 project-plan 处理 -->
 - 项目目录还没定时，只在对话里起草：不调写账本的工具，也不在项目里写文件。
-- 读已有的：`get_project_context`（需要全文时用 `get_prd`、`get_architecture`、`get_all_tasks`），仓库根目录的 AGENTS.md、CLAUDE.md、README 和代码结构。
+- 先读 `get_project_context(max_recent_events=1, include_full_in_progress=false)`，查看项目契约、CLAUDE.md、README 的相关段落和代码结构。缺什么补什么，按 id 用 `get_task_by_id`。改 PRD、架构前分别用 `get_prd`、`get_architecture` 取最新全文，合并后核对无关内容未丢。支持时在工具内合并，只回传改动段落。
 - 分三种情况：
   - 新项目（没有账本，或账本里没有任务）：第 2–4 步，再第 6 步。
   - 需求变更（已有任务，用户要加、改或去掉需求）：第 5 步，再第 6 步。
