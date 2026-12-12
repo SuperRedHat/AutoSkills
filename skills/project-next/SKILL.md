@@ -1,6 +1,6 @@
 ---
 name: project-next
-description: 点名任务或范围、说"做下一个任务""做 T3.1–T3.5""把剩下的做完"时，循环做到停点。也处理"起长跑""挂着跑""跑到几点"。
+description: 点名任务、说"自动完成这个项目剩下的所有任务""做下一个任务""做 T3.1–T3.5""把剩下的做完"时直接进入执行循环。也处理"起长跑""挂着跑""跑到几点"。
 ---
 
 # /project-next — 循环做到停点
@@ -10,8 +10,11 @@ description: 点名任务或范围、说"做下一个任务""做 T3.1–T3.5""�
 ## 开始
 1. 本会话已核对同一主检出就复用；首次或项目切换时用主检出绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 会返回"run /project-init""Run /project-design first"这类提示：这些已过时，一律改用 project-plan。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明改用 project-plan -->
 2. 复用已加载的项目契约，缺失或变更时补读根目录 AGENTS.md。记下范围、验证命令、本人验收点和"待验收不挡下游"一项。
-3. 用户点名了任务或范围，就只在范围内做；范围外的任务一个也不碰。给了截止时间，用命令看一次当前时间。
-4. 范围内已有 in_progress 的任务，先接着做它（1.5.1 不允许 in_progress→todo）；notes 里写着"受阻"的，阻塞没解除就跳过。
+3. 用户点名了任务或范围，就只在范围内做。给了截止时间，用命令看一次当前时间。
+4. 一句话执行和点名本技能走同一入口。除驱动发起的“这是无人值守的运行”会话外，查任务前先按 project-resume 第 2 步核对主检出的锁。驱动存活（True）或始终 Unknown 时只读并停止执行。停跑后按该步核对运行报告。已从恢复流程进入的复用结果。
+5. 检查分支、工作区、最近提交和范围内状态。如有交接、未对账提交或中断的 in_progress、auto_verified，先按 project-resume 核对和恢复。阻塞未解除就跳过。
+
+Codex 支持工具编排时，把能确定的步骤连续做完再返回模型。独立读取一起发起、逐项检查，有依赖的操作顺序等待。查锁时可同轮查 git 和契约缺项，允许继续才查任务。多条验证、收尾记账可按需查同目录 `codex-batch.md` 的对应片段。不能编排时逐步执行。
 
 ## 循环（每个任务）
 
@@ -27,7 +30,7 @@ description: 点名任务或范围、说"做下一个任务""做 T3.1–T3.5""�
 - 1.5.1 的 `edit_task`、`update_task_status` 会整段覆盖 notes。每次写 notes 前用 `get_task_by_id` 读最新全文，追加后整段传入，保留假设、受阻原因和提交号。能在工具内拼接就直接拼接。纯状态迁移省略 notes。
 
 ### 3. 验证（证据）
-- 在仓库根目录逐条照原样执行 verification_commands，不改写、不拼接、不跳过。条目是 PowerShell 写法时，Claude 上用 PowerShell 工具执行。
+- 在仓库根目录逐条照原样执行 verification_commands，不改写、不拼接、不跳过。Codex 同轮依次调用并等到每条实际退出，长任务用工具等待，避免频繁询问模型。条目是 PowerShell 写法时，Claude 上用 PowerShell 工具执行。
 - 每条都打印：命令、退出码、日志位置。长输出完整写到 `<项目>/.autoskills/runs/`，只回传摘要、失败位置和必要上下文，保留原退出码；第一次使用时把 `.autoskills/` 加进 `.git/info/exclude`。
 - 再逐条核对验收标准：命令覆盖不到的，自己读 diff 或运行交付物确认。
 - 失败就修，修完从第一条起重跑。同一根因连续两次没有实质进展，按"受阻"处理（见下）。
@@ -47,14 +50,14 @@ description: 点名任务或范围、说"做下一个任务""做 T3.1–T3.5""�
 - 只 `git add` 本任务 files 里列出的、在仓库里的路径（括号里的说明不是路径；标了删除的路径照样 add，用来暂存删除）。不用 -A，不用 `.`，也不用 -f。
 - 实现确实需要改 files 之外的文件时，把它们逐个点名一并提交，并在提交说明和 notes 里写明是哪些文件、为什么改；不留下未提交又没记录的改动。
 - 循环里不推送、不发布。用户本人说了才发起，做法照自主契约的推送和发布条款：推送从 origin 取地址、写完整地址，不向用户要地址，不改 pushurl；没弹确认窗或被拒绝就照实说。
-- 提交号用 `git rev-parse HEAD` 读出，写进 notes 或 `add_log`。只改了 `_private/` 等不进 git 的路径时，在 notes 写"未提交：<原因>"。
+- 暂存后核对范围，提交成功才用 `git rev-parse HEAD` 读提交号，写进 notes 或 `add_log`。Codex 可在同轮按顺序核对这些结果。只改了 `_private/` 等不进 git 的路径时，在 notes 写"未提交：<原因>"。
 
 ### 6. 推进状态，取下一个
-- `update_task_status(id, "auto_verified")`，然后按验收字段：
+- 看到实际验证、必要审查和提交结果后，Codex 可同轮顺序记账。每步核对工具错误和返回正文，失败先回读，不能预写成功。先 `update_task_status(id, "auto_verified")`，成功后按验收字段：
   - acceptance_mode=auto，或 milestone_manual 且 stage_gate=false：改成 done；
   - acceptance_mode=manual，或 milestone_manual 且 stage_gate=true：改成 awaiting_manual_acceptance，把 review_checklist 和证据位置列给用户。
 - 只用这些迁移：todo→in_progress→auto_verified→done 或 awaiting_manual_acceptance。awaiting_manual_acceptance 之后只交给 project-feedback 处理用户本人的验收，这里不改它。
-- 等用户验收的任务不挡别的任务：回到第 1 步取下一个。
+- 收尾后核对停点。仍可继续时同轮按第 1 步取下一候选，带回需要的详情。等待验收只影响相关依赖，不能越过阶段门或本轮范围。
 - 给了截止时间时，每做完一个任务用命令看一次当前时间；来不及做完的不开始。
 
 ## 受阻

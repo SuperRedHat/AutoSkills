@@ -12,6 +12,7 @@ description: 只读查看"进度""状态""看板""还剩多少""status"，列出
 - 在循环中被问到进度时，简短答完接着做，不取消正在执行的目标。
 
 ## 1. 读
+- Codex 能编排时，同轮发起简报和所需的估时查询，检查每个结果，再按计数补查。已有同一快照就复用，单项问题只查该项。
 - 简报先用 `get_project_context(max_recent_events=0, include_full_in_progress=false)`。看 tasks_summary 的 metrics、by_status、awaiting_acceptance（含 review_checklist）、next_task、next_task_blocked_reason 和 current_focus。此时 in_progress_tasks 为空，按 by_status 判断是否需用 `get_all_tasks(status="in_progress")` 补查。只问单项用 `get_task_by_id`。
 - Codex 先在工具内筛出显示字段、阻塞原因和验收清单。查依赖按 id 追踪；需要全局诊断时用任务索引。估时用 `get_logs(kind="task_transition", n=50)`，只返回配对后的样本数和中位数。示例见相邻技能 `../project-next/codex-read.md`。不能预处理时用相同的读工具逐项核对。
 

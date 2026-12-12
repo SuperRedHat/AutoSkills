@@ -1,6 +1,6 @@
 ---
 name: project-resume
-description: 接续已有项目时用。新会话恢复或说"继续""继续项目""接着上次的做""resume"时，先对账再进入任务循环。
+description: 说"继续""继续项目""接着上次的做""resume"或需恢复中断时先对账。明确要求完成剩余任务从 project-next 进入。
 ---
 
 # /project-resume — 对账后接着做
@@ -16,16 +16,17 @@ description: 接续已有项目时用。新会话恢复或说"继续""继续项�
 - 先看有没有长跑在跑（和下面读 git 的命令一起查）：`<主检出>/.autoskills/run.lock` 不在，就没有。在的话，照 project-next 目录的 `long-run.md` 里“核对锁”一段核对。`driver alive True`（或者一直是 `Unknown`）：本会话只读，不写账本，不改工作目录，不接着做任务；告诉用户运行名和开始时间（`Unknown` 时说锁读不清楚），看进度、停下它的做法也在那一页。`driver alive False`：驱动已经不在了，这是它被强行结束时留下的锁；告诉用户，不删它，照常对账。用户说删，照那一页“核对锁”一节的规矩先再核对一次。
 - 长跑停了以后第一次对账：`.autoskills/runs/` 下最新一次驱动的运行目录（名字是时间）里的 `report.md` 比账本最后一条日志新，就读一遍，把复验没过的、受阻的照实告诉用户，并用 `add_log` 记下读过的运行名。那个目录里没有 `report.md` 的，是驱动被强行结束了：它留在工作目录里的半截改动，照下面“不是本轮产生的未提交改动”那一条处理。
 - 读 `get_project_context(max_recent_events=1)`，取进行中任务、最近日志、状态统计和下一任务。Codex 只输出对账所需的字段。按状态补查 auto_verified，按 id 补任务和依赖。比对提交时按需扩查 `get_logs`，一条日志不能证明某提交没记过。
-- 读 git：`git status --short`，以及说明里带任务 id 的提交（如 `git log --oneline -n 50`）。
+- 读 git：`git status --short`，以及说明里带任务 id 的提交（如 `git log --oneline -n 50`）。Codex 在锁检查允许后同轮查账、查 git，复用入口已核实的同一快照。只有计数非零或未知时才按状态补查。
 - 有提交但账本没记的（提交说明里有任务 id，notes 和日志里都没有这个提交号），用 `add_log` 补记提交号和对应任务；状态不跟着改，证据要在本会话重新验证后才算。
 - 工作区里不是本轮产生的未提交改动，不丢弃、不覆盖；记下来，和当前任务无关的就不动。
 - 账本和 git 对不上又无法判断的，记下差异，按"真的卡住"处理受影响的任务，其余照做。
 
 ## 3. 接着做
+- 只恢复本轮范围内的任务。范围外的依赖只读。
 - 卡在 in_progress 的任务接着做（1.5.1 不允许 in_progress→todo）：先在本会话重跑它的 verification_commands，按结果补实现或往下推进。notes 里写着"受阻"的，阻塞没解除就跳过。
 - 卡在 auto_verified 的任务（会话在 auto_verified 和 done 或 awaiting_manual_acceptance 之间中断）也接着处理：在本会话重跑它的 verification_commands；通过就按验收字段推进，规则同 project-next 第 6 步；不通过按 project-next 的"受阻"处理，任务留在 auto_verified（1.5.1 不允许退回 in_progress）。
 - 写 notes 前先用 `get_task_by_id` 读出原内容，把新的一段接在后面整段传入：1.5.1 的 `edit_task`、`update_task_status` 会整段覆盖 notes，不能丢掉已记的假设、受阻原因和提交号。
-- 然后进入 project-next 的循环（取就绪任务 → 实现 → 验证 → 独立校验 → 提交 → 推进状态 → 取下一个），按同样的规则只在五种停点停下。
+- 将当前范围、已核实的索引、未变快照的验证结果和阻塞项带入 project-next 的循环，按同样的规则只在五种停点停下。已恢复的任务直接进入对应步骤，避免重新走入口。
 - 状态迁移只用 1.5.1 允许的：todo→in_progress→auto_verified→done 或 awaiting_manual_acceptance；awaiting_manual_acceptance 之后只交给 project-feedback。
 - 子代理只做只读工作，它的报告只算线索；重型套件只由主会话跑，一次一个。
 
