@@ -1,25 +1,31 @@
 # MCP Project Manager
 
-Claude Code 和 Codex 共用的项目状态管理 MCP Server，AutoSkills 套件的账本。提供 PRD、架构文档、任务列表、日志的持久化存储和跨会话恢复。当前版本 1.5.1，版本记录见 [CHANGELOG](CHANGELOG.md)；AutoSkills 3.0 没有改它。
+Claude Code 和 Codex 共用这份本地项目账本，保存需求、架构、任务、进度和审计日志。服务端版本为 **1.5.1**，随 [AutoSkills 3.2.0](../../README.md) 使用。两个版本独立维护，升级这次套件无需迁移账本。详见[服务端版本记录](CHANGELOG.md)。
 
 ## 安装和注册
 
-在 AutoSkills 仓库根目录跑一次 bootstrap，它会构建这个服务端，并按仓库根目录的 `mcp-manifest.json` 向 Claude Code（用户级）和 Codex 注册：
+新用户按[整套安装指南](../../INSTALL.md)操作。安装器会构建服务端并向已安装的命令行客户端注册。已经装好套件、只需重建或修复登记时，在仓库根目录运行以下命令。脚本读取 [mcp-manifest.json](../../mcp-manifest.json)，并在构建和注册后检查部署前提。
 
 ```powershell
-powershell -NoProfile -File scripts/bootstrap.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
 ```
 
 只想手动构建：
 
 ```powershell
-cd mcp\project-manager
+Set-Location mcp\project-manager
 npm install
 npm run build      # 产物在 dist/index.js
 npm test           # vitest
 ```
 
 手动注册时，命令是 `node <仓库>/mcp/project-manager/dist/index.js`，不需要环境变量。服务端用系统的 Node 运行。
+
+### 注册后如何核对
+
+1. 重开客户端。在主会话里用项目主检出的绝对路径调用 `set_project_dir`，再用 `get_server_info` 核对 `project_dir`、`state_dir` 和 `state_files`。首次规划前可能还没有状态文件。
+2. 在套件仓库根目录运行 `node scripts/check-kit.mjs`。检查器优先查找 `~/.claude/mcp-project-manager/dist/index.js`，缺失时再沿 Claude Code、Codex 的注册路径找构建文件。找不到脚本会报 FAIL，构建哈希与预期不一致会报 WARN。另有一项专门检查 Codex 的注册。Claude Code 的注册信息在这里用于定位构建文件。
+3. 移动克隆目录后，核对登记的绝对路径是否仍可用。套件的部署回滚不撤销 MCP 注册。撤销方法见[安装指南](../../INSTALL.md)。
 
 ## 状态存在哪
 
@@ -31,10 +37,21 @@ npm test           # vitest
 - `get_server_info` — 回显活动项目的目录和状态目录里有哪些文件，用来核对设对了没有
 - `get_verification_profiles` — 读共享的验证档定义（`~/.workflow-core/policies/verification-profiles.json`）
 
+## 按问题选择读取范围
+
+| 场景 | 建议的调用 | 核对重点 |
+|---|---|---|
+| 只问一个任务 | `get_task_by_id` | 按需补查依赖或替代任务 |
+| 看进度 | `get_project_context(max_recent_events=0, include_full_in_progress=false)` | 用 `tasks_summary.by_status` 判断是否需要补查进行中的任务，简报里的空列表不能证明没有任务在做 |
+| 恢复会话 | `get_project_context(max_recent_events=1)` | 对照最近提交和任务备注，必要时补查 `get_logs` 和 `auto_verified` 任务 |
+| 检查一致性 | `lint_state` | 先读具体发现，再决定是否需要修复 |
+
+Codex 可以在工具内部筛选[任务索引](../../skills/project-next/codex-read.md)，也可以[依次验证和记账](../../skills/project-next/codex-batch.md)。这些示例沿用 1.5.1 接口。每次写入后都要核对返回，部分成功时只回读受影响的记录。收到截断或含糊的结果时先补查，避免重复写入。
+
 ## 用的时候要知道的
 
 - 任务很多的账本上，不带 `status` 的 `get_all_tasks` 可能超出客户端对工具返回的长度上限。查任务优先用 `get_task_by_id`、`get_next_task`，或带 `status` 筛选。
-- `update_task_status` 和 `update_tasks` 带 `notes` 时会**整段替换**任务原有的 notes。要保留原文，用 `edit_task` 写全文，改状态时不带 notes。
+- `update_task_status` 和 `update_tasks` 带 `notes` 时会**整段替换**任务原有的 notes。用 `get_task_by_id` 读最新全文，追加后传入完整内容。纯状态变更可以省略 `notes`。
 - 从“进行中”到“待验收”或“完成”要先经过 `auto_verified`，不能跳。
 - `save_prd`、`save_architecture` 是整篇覆盖。
 
@@ -63,7 +80,7 @@ npm test           # vitest
 - `get_task_by_id` — 获取单个任务详情
 - `add_subtask` — 添加子任务
 
-任务状态枚举共 7 个：`todo`、`in_progress`、`auto_verified`、`awaiting_manual_acceptance`、`done`、`cancelled`、`superseded`。其中 `cancelled`/`superseded` 为终态（无出边），只能通过 `close_task`/`close_tasks`/`archive_module` 进入，不能经由 `update_task_status` 到达。终态现各有且仅有一条受审计的反向边：经 `reopen_task` 回到 `todo`/`in_progress`（不走前向状态机，属管理旁路）。
+任务状态枚举共 7 个：`todo`、`in_progress`、`auto_verified`、`awaiting_manual_acceptance`、`done`、`cancelled`、`superseded`。其中 `cancelled`/`superseded` 为终态（无常规前向迁移），只能通过 `close_task`/`close_tasks`/`archive_module` 进入，不能经由 `update_task_status` 到达。终态现各有且仅有一条受审计的反向边：经 `reopen_task` 回到 `todo`/`in_progress`（不走前向状态机，属管理旁路）。
 
 任务新增可选字段 `priority`（数字，默认 `0`，越大越紧急），用于 `get_next_task` 的优先级排序，但不改变依赖门控语义。
 

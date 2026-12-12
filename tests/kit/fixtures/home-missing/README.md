@@ -1,21 +1,13 @@
-# check-kit fixture: before a deploy
+# 健康检查样例 · 部署不完整
 
-A hand-written synthetic fake user directory with gaps, for tests/kit/check-kit.test.mjs (placeholders as in
-../home-ok/README.md). Expected FAIL rows:
+这份独立构造的目录故意缺少配置和文件。占位符见[正常部署](../home-ok/README.md)。[检查用例](../../check-kit.test.mjs)不生成合成账本构建，严格模式应退出 1。切换为 `--report-only` 后退出 0，但仍应列出相同的 26 项 FAIL 和修复建议。
 
-- Claude: CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS has another value, subagentPromptCacheTtl and
-  worktree.baseRef are not set; both folder rules are missing (the old git push and npm publish rules and one
-  old outbound MCP rule it still holds are WARN rows, not FAIL); the guard for shell and file tools has no
-  onFailure: block, the SessionStart hook is not registered and the project-manager guard points to a script that does not exist.
-- Codex: model_reasoning_effort is xhigh, followUpQueueMode is queue, agents.default_subagent_reasoning_effort
-  is set; no hooks.json, no rules file, no project-manager registration.
-- No project-manager build (the test writes no dist/index.js here).
-- No contract files, no kit skills, no project-verifier.md.
-- No heartbeat files (the hooks never ran), and runtime/hooks/guard.mjs is a stub whose --selftest prints
-  nothing. There is no runtime/hooks/hook-config.json next to it (guard config row). The live run of the
-  registered guard command lines fails: the stub allows but never denies, and the project-manager guard's
-  script does not exist, so Node exits 1.
-- projects/app becomes a repository (git-remotes.json) whose origin has no pushurl; its mirror remote is
-  already no_push.
+| 范围 | 故意设置的故障 |
+|---|---|
+| Claude Code | 并发配置值不同，缺缓存和工作树设置、两条目录规则以及会话启动钩子。文件和命令守卫未配置失败阻断，账本守卫指向不存在的脚本 |
+| Codex | 推理档位为 `xhigh`，跟进消息设为 `queue`，设置了子代理默认推理档位。钩子、规则文件和账本注册缺失 |
+| 账本、契约与技能 | 没有可用的账本构建，缺少契约、两端的套件技能和独立校验者 |
+| 钩子 | 没有心跳或守卫配置，替身脚本自检无输出，命令实测无法得到预期拒绝 |
+| 仓库 | `projects/app` 的 `origin` 没有设置 `pushurl`，另一个远端 `mirror` 已设为 `no_push` |
 
-CLAUDE_CODE_EFFORT_LEVEL is set nowhere, so those rows pass.
+旧的推送、npm 发布和对外发送拒绝规则只报 WARN。未设置 `CLAUDE_CODE_EFFORT_LEVEL`，相关检查应通过。

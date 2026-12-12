@@ -1,12 +1,13 @@
-# check-kit fixture: old and duplicate skill copies
+# 健康检查样例 · 重复技能与旧文件
 
-Laid on top of ../home-ok/ (see its README for placeholders, fixture.json and git-remotes.json), with the
-whole kit installed. Synthetic old copies by name, as the former sync scripts left them:
+[fixture.json](fixture.json) 以[正常部署](../home-ok/README.md)为底层，保留旧同步脚本可能留下的目录和一份手动修改的技能。[检查用例](../../check-kit.test.mjs)验证失败项目和清理建议能够区分。
 
-- FAIL: a retired skill in home/.claude/skills and one in home/.agents/skills; a kit skill in
-  home/.agents/skills edited by hand (differs from the repo); project-* folders in home/.codex/skills,
-  home/.gemini/skills, home/.codex/agents/skills and home/.workflow-core/skills.
-- WARN only (with a delete command, no effect on the exit code): a folder named {project-init,project-next}
-  from a failed brace expansion, home/.workflow-core/templates/global-codex-AGENTS.md (no longer shipped),
-  the old agent home/.claude/agents/tester.md, and projects/legacy/CLAUDE.md and AGENTS.md, whose lines name
-  retired skills and CouncilFlow (the set_project_dir line and the kit skill names are not reported).
+## 应报 FAIL 的 7 项
+
+- `home/.agents/skills` 中的 `project-next` 与仓库副本不同。Claude 的套件技能仍通过。
+- `home/.claude/skills` 和 `home/.agents/skills` 各有退役技能。
+- 在 `home/.codex/skills`、`home/.gemini/skills`、`home/.codex/agents/skills` 和 `home/.workflow-core/skills` 各发现旧位置的技能。
+
+## 只报 WARN 的情况
+
+花括号展开失败留下的目录和旧模板会给出删除建议。旧代理建议通过 `--retire-legacy-agents` 处理。`projects/legacy/` 下的项目规则则按行给出替换建议，保留仍有效的技能和 `set_project_dir` 引用。检查本身不改文件。
