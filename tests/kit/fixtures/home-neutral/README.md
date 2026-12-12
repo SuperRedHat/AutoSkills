@@ -1,10 +1,12 @@
-# check-kit fixture: neutral profile in place
+# 健康检查样例 · 中性档
 
-Laid on top of ../home-ok/ (see its README), as `deploy-kit --neutral --apply` leaves it: the three contract
-files hold only the neutral line, the kit skills are not in home/.claude/skills or home/.agents/skills, and
-the synthetic neutral journal deploy/20261030-080000-a1b2/journal.json (next to local.json, so in the
-deploy root of that local config) is still applied. Agent definition, hooks and settings stay as deployed.
+[fixture.json](fixture.json) 在[正常部署](../home-ok/README.md)上模拟进入中性档后的状态。三份契约只保留中性标记，两个平台的套件技能均已移出，校验者、钩子和设置仍在。合成的部署日志位于本地配置旁的 `deploy/20261030-080000-a1b2/journal.json`。
 
-Expected: the neutral row is the only FAIL in strict mode, and it names
-`--rollback 20261030-080000-a1b2`; under --report-only it is a WARN and nothing is a FAIL. The contract and
-kit skill rows are left out while the neutral is in place.
+[检查用例](../../check-kit.test.mjs)要求检查器识别这个状态，省略契约和套件技能的常规检查，避免把刻意移出的文件重复计为缺失。
+
+| 模式 | 预期结果 |
+|---|---|
+| 严格检查 | 仅 `kit.neutral` 报 FAIL，退出 1，并提示 `--rollback 20261030-080000-a1b2` |
+| `--report-only` | 同一项报 WARN，无 FAIL，退出 0 |
+
+另一个用例移除临时副本中的日志。检查器仍须识别中性标记，说明日志缺失，并在回滚提示中保留 `<neutral id>` 占位符。上表的部署 ID 仅属于这个样例。

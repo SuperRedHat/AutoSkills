@@ -1,18 +1,14 @@
-# deploy-kit fixtures
+# 部署与回滚测试样例
 
-Hand-written synthetic trees for tests/kit/deploy-kit.test.mjs. The tests copy them into OS temp dirs
-and pass --home, --runtime and --projects-root there. Nothing here is copied from a real user directory.
+[deploy-kit.test.mjs](../../deploy-kit.test.mjs) 把手工构造的 `home/` 和 `projects/` 复制到临时目录。测试通过 `--home`、`--runtime` 和 `--projects-root` 指向临时副本。这里没有真实用户目录的副本。
 
-- home/: a fake user directory with old project-* skill copies in every legacy location, other skills that
-  must stay, the three old agents, a brace-expansion folder, never-touch files and an old workflow-rules.md.
-  Merge targets: .claude/settings.json (own permissions, env, hooks and a plugin, plus kit hook entries
-  from an older runtime that the merge replaces) and .codex/config.toml (comments, trust sections in both
-  quoting styles, a plugin, an MCP server with a multi-line string, a desktop section).
-- projects/: two fake projects that register read-only folders in their rules (the contract line and the
-  table form) plus folders that must not be picked up. The tests add git repositories with a remote at
-  run time (a .git folder cannot be committed here).
+## 样例里放了什么
 
-The --apply, --rollback and --drill tests use the same trees: a deploy writes into the temp copy, its
-backup and journal go next to the temp local config (deploy/<id>/), and a rollback must give back the
-copy's file hashes. The tests change merged files after a deploy (a trust section in config.toml, the model
-in settings.json) to check that a rollback keeps such later changes.
+- `home/` 包含旧位置的技能、应保留的其他技能、三个旧代理、花括号目录、禁止改动的文件和旧工作流规则。Claude 设置包含用户权限、环境变量、插件和指向旧运行区的钩子。Codex 配置包含注释、两种引号的信任段、插件、带多行字符串的 MCP 配置和桌面设置。
+- `projects/` 用两种规则写法登记只读目录，同时保留名称相似但不应匹配的目录。其中 4 份 `README.txt` 是让 Git 保留这些样例目录的占位文件。测试在副本中创建 Git 仓库和远端。`demo-app` 的 `origin` 应得到 `pushurl = no_push`，登记为只读的 `archive-study/phase1-archive` 应跳过。
+
+## 判断结果
+
+部署备份和日志在临时配置旁的 `deploy/<id>/` 下。没有后续编辑时，回滚和恢复演练要还原原始文件哈希。部署后再修改合并文件时，默认回滚应保留新增的信任段和修改过的模型设置。`--whole-file` 则按备份恢复整份文件。
+
+末尾的检查还会对真实目标做前后比对。只在主检出独占运行这个测试文件，运行条件见[维护者测试](../../../../README.md#维护者测试)。

@@ -1,10 +1,18 @@
-# 收尾这一批的手动并行：约定和收法
+# AutoSkills 3.0 收尾记录 · 三个窗口如何分工与合并
 
-> 这是 2026-11-19 那一批的历史记录，留着当手动并行的例子看。里面的分支和 worktree（`finish`、`finish-a`、`finish-b`、`finish-t`）已经合进 main 并删掉；现在的做法见 [docs/manual-parallel.md](../../manual-parallel.md)，这一趟的实测结果见 [result.md](result.md)。
+> 本页记录 2026-11-19 的一次手动并行实践（AS3-364 至 AS3-372）。当时的 `finish`、`finish-a`、`finish-b` 和 `finish-t` 分支及工作目录已经归并清理。下文的“现在”指当时的执行现场。
 
-这一批（AS3-364 到 AS3-372）用三个手动窗口并行做。这一页是三块共用的约定，和主控收窗口的步骤。
+## 阅读顺序
 
-设计页在主检出的 `_private/redesign-2026-10/b3/finish-line-design-2026-11-19.md`。从窗口的 worktree 看，主检出在往上三级，也就是 `../../../_private/redesign-2026-10/b3/finish-line-design-2026-11-19.md`。
+| 想了解的内容 | 对应记录 |
+|---|---|
+| 主控如何划分文件、验证结果、接收提交 | 本页的[分工表](#三块和各自的文件)和[收尾步骤](#主控怎么收-as3-368) |
+| 三个窗口各自收到的指令 | [A 长跑驱动](a-driver.md) · [B 验收包](b-accept.md) · [T 套件文字](t-text.md) |
+| 实际做了什么、遇到什么问题 | [驱动探查](a-probes.md) · [合并结果](result.md) · [长跑试验](../../finish-trial.md) |
+
+要在新项目里照做，请从[手动并行指南](../../manual-parallel.md)开始，按新任务重新划分文件和分支。当前[套件](../../../README.md)仍由主控统一写账。主控接收窗口提交时，在自己的检出里重新验证，不能直接采用窗口的成功报告。
+
+当时的内部设计草稿未随仓库发布。公开的设计依据见 [ADR-009](../../adr-009-autoskills-3-finish.md)。
 
 ## 三块和各自的文件
 
@@ -14,7 +22,7 @@
 | b | B 验收包 | `finish-b`，`.autoskills/dev/finish-b` | `scripts/lib/accept/` 下的文件、`tests/kit/autoskills-accept.test.mjs`、`docs/accept.md` | AS3-366 |
 | t | T 套件文字 | `finish-t`，`.autoskills/dev/finish-t` | `skills/project-status/SKILL.md`、`skills/project-feedback/SKILL.md`、`skills/project-plan/SKILL.md`、`skills/project-next/SKILL.md`、`config/claude/agents/project-verifier.md`、`docs/manual-parallel.md` | AS3-367 |
 
-每块的说明在本目录：`a-driver.md`、`b-accept.md`、`t-text.md`。
+三份说明各自列出了允许修改的路径和单独运行的验证命令。
 
 ## 冻结的共用文件
 
@@ -39,7 +47,7 @@
 8. **卡住**：写明卡在哪、试过什么、需要什么，停下等负责人。不为了过测试去删断言、跳过用例。
 9. 要负责人定的事，停下说清事实和选项，不自己定。
 
-## 主控怎么收（AS3-368）
+## 主控怎么收 AS3-368
 
 三个窗口都说做完以后，由主控在主检出里做。这时没有窗口在干活。
 

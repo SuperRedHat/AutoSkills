@@ -2,13 +2,25 @@
 
 AutoSkills 套件的版本记录。账本服务端 project-manager 有自己的一份：[mcp/project-manager/CHANGELOG.md](mcp/project-manager/CHANGELOG.md)。
 
-## 3.2.0（未发布）
+## 3.2.0
 
-两个小项：放开对外发送（负责人 2026-11-23 定）；从 GitHub 一键部署（负责人 2026-11-27 定）。账本服务端没有改，仍是 1.5.1。
+本版新增 Windows 一键安装，优化 Codex 的任务执行流程，并调整对外发送规则。账本服务端保持 1.5.1，无需迁移。升级前请留意对外发送和仓库推送设置的变化。
+
+### Codex 任务执行
+
+- “自动完成这个项目剩下的所有任务”和 `$project-next` 共用入口。检查运行锁和工作状态，遇到中断时先对账，已核实且没有变化的结果可以复用。
+- [按需读取账本](skills/project-next/codex-read.md)。单项查询按 ID 查详情，范围选择先筛选任务和依赖，进度问题先看简报。精简常驻契约和技能描述。
+- [连续执行工具步骤](skills/project-next/codex-batch.md)。支持编排的客户端可在同一轮完成独立查询、顺序等待验证或逐步记账。失败、结果含糊或缺证据时中止后续步骤。独立校验、阶段门和本人验收要求保留。
+- 主模型由用户选择。子代理按用户明确指定的模型运行，未指定时采用会话默认。整项任务的模型调用次数与用量取决于实际执行路径。
+
+### 修复与文档
+
+- 修复健康检查在新机器上只查旧构建位置导致的误报。旧位置缺失时，检查器会沿 Claude Code 或 Codex 注册的路径查找账本脚本，报告中会标明来源。
+- 更新[使用指南](README.md)、[账本说明](mcp/project-manager/README.md)、[手动并行实例](docs/windows/finish/README.md)和测试样例说明。
 
 ### 新增：从 GitHub 一键部署
 
-- **一条命令的安装器 `scripts/install.mjs`**。克隆后在仓库目录里跑 `node scripts/install.mjs`，它依次完成：检查前提（Windows、Node 20 以上、git，以及 Claude Code 或 Codex 的命令行）→ 下载便携 Node 24.22.2（按写死的 SHA-256 校验通过才解压，也可以用 `--node-zip` 指定已下载的文件）→ 写本地配置 → 构建并注册 project-manager → 预演 → 部署 → `check-kit --report-only`，最后列出剩下要你做的事和回滚命令。开着的 Claude Code、Codex 会话照样部署（`--allow-running`），安装器先把它们列出来。再跑一次不会重复下载，计划为空。`--dry-run` 只看计划，什么都不写。
+- **一条命令的安装器 `scripts/install.mjs`**。克隆后在仓库目录里跑 `node scripts/install.mjs`，它依次完成：检查前提（Windows、Windows PowerShell、Node 20 以上、npm、Git，以及 Claude Code 或 Codex 的命令行）→ 下载便携 Node 24.22.2（按写死的 SHA-256 校验通过才解压，也可以用 `--node-zip` 指定已下载的文件）→ 写本地配置 → 构建并注册 project-manager → 预演 → 部署 → `check-kit --report-only`，最后列出剩下要你做的事和回滚命令。开着的 Claude Code、Codex 会话照样部署（`--allow-running`），安装器先把它们列出来。再跑一次不会重复下载，计划为空。`--dry-run` 只看计划，什么都不写。
 - **写给代理的 [INSTALL.md](INSTALL.md)**。对 Claude Code 或 Codex 说“帮我从 https://github.com/SuperRedHat/AutoSkills 部署这个项目”，代理照它克隆、安装、转告装完要做的事。README 开头加了这一段。
 - **恢复工具收进仓库**：`scripts/restore.mjs`，是第 0 步原件的逐字节副本。`deploy-kit --init-local` 新生成的配置指向它；已有配置里的 `restore_tool` 不改。以前新机器缺它就部署不了。
 - **`.gitignore` 加 `/_private/`**，新克隆里的本地配置、运行区和部署记录不会被误提交。
@@ -26,13 +38,14 @@ AutoSkills 套件的版本记录。账本服务端 project-manager 有自己的�
 
 ### 升级
 
-在主检出里、关掉所有 Claude Code 和 Codex 会话以后：
+已有部署请先更新本地代码。退出所有 Claude Code 和 Codex 会话后，在主检出的普通 PowerShell 里预览改动，核对无误后再应用。
 
 ```powershell
-node scripts/deploy-kit.mjs --retire-legacy-agents            # 先看计划
-node scripts/deploy-kit.mjs --apply --retire-legacy-agents
-node scripts/check-kit.mjs
+node scripts/install.mjs --dry-run
+node scripts/install.mjs
 ```
+
+安装器会沿用已记录的契约加载方式和旧代理归档选项。若有部署变更，保存输出的部署 ID 和回滚命令。重开客户端并确认 Codex 的钩子信任状态，各调用一次工具后，运行 `node scripts/deploy-kit.mjs --dry-run --expect-clean` 和 `node scripts/check-kit.mjs`。如需同时归档旧代理，先看[部署范围与回滚说明](docs/deploy.md)。
 
 ### 已知的限度
 

@@ -1,30 +1,38 @@
 # AutoSkills
 
-> Claude Code 和 Codex 共用的一套项目工作流：一份短的自主契约、7 个 `project-*` 技能、护栏钩子、两个平台的设置片段，三条在会话外面跑的命令（长跑、停、验收包），加上部署、检查和 lint 脚本。任务状态存在 `project-manager` MCP 账本里（1.5.1）。
+AutoSkills 让 Claude Code 和 Codex 共用一份项目账本。你先确认目标、任务和验收标准，之后可以说“把剩下的做完”。主会话逐项实现、验证、提交并记录进度。换会话后说“继续”，它会先核对 Git 和账本。
+
+**套件 3.2.0** · Windows · [版本记录](CHANGELOG.md) · [安装](INSTALL.md) · [升级与回滚](#更新已有部署) · [账本服务 1.5.1](mcp/project-manager/README.md)
 
 ## 让代理一键部署
 
-在 Windows 上，把这句话发给 Claude Code 或 Codex：
+在 Windows 上，把下面这句话发给 Claude Code 或 Codex。
 
 > 帮我从 https://github.com/SuperRedHat/AutoSkills 部署这个项目
 
-代理照 [INSTALL.md](INSTALL.md) 克隆仓库、跑 `node scripts/install.mjs`，装完告诉你要重开哪几个应用、怎么回滚。前提是装好 git、Node.js 20 以上，以及 Claude Code 或 Codex 的命令行；缺了代理会先问你要不要装。装完要你自己做的只有两件：重开 Claude Code 和 Codex；用 Codex 的话，在 `/hooks` 里信任一次钩子。
+代理按 [INSTALL.md](INSTALL.md) 克隆仓库，运行安装器并给出回滚命令。准备好 Git、Windows PowerShell、Node.js 20 或更高版本、npm，以及至少一个平台的命令行工具。也可以在 PowerShell 里自己安装。
 
-自己在终端里装也一样：克隆以后在仓库目录里跑 `node scripts/install.mjs`（想先看计划加 `--dry-run`）。
+```powershell
+git clone -c core.autocrlf=input https://github.com/SuperRedHat/AutoSkills.git
+Set-Location AutoSkills
+node scripts/install.mjs --dry-run
+```
 
-当前是 **AutoSkills 3.0**。它由两部分组成：
+**先看部署范围。** 首次安装还没有本地配置时，预演只列步骤概要。默认以克隆目录的上级目录为项目根目录。部署会更新用户级契约、技能、钩子和设置，注册账本服务，并给该范围内符合条件的 Git 仓库设置 `pushurl = no_push`。确认目录和计划后运行 `node scripts/install.mjs`。安装程序会校验下载的便携 Node。安装完成后重开已安装的客户端，在 Codex 的 `/hooks` 里信任钩子，再按[部署和检查](#部署和检查)验证。
 
-- **第 1 批**（2026-11-01 部署）：串行的契约、技能、钩子和部署脚本。一个主循环按顺序做，子代理只做只读的活。设计决定见 [ADR-006](docs/adr-006-autoskills-3-batch1-serial-kit.md)。
-- **收尾**（2026-11-19）：在上面加了三样。长跑驱动让任务一个接一个做下去，不用守着（[docs/run.md](docs/run.md)）；验收包把等你验收的任务排成一页（[docs/accept.md](docs/accept.md)）；手动并行是一套开几个窗口同时做的做法，只有文字（[docs/manual-parallel.md](docs/manual-parallel.md)）。设计决定见 [ADR-009](docs/adr-009-autoskills-3-finish.md)。
+## 3.2.0 的变化
 
-3.0 之后又加了四个小项，合起来是 **3.1.0**（版本记录见 [CHANGELOG.md](CHANGELOG.md)）：
+- **安装和诊断。** 新机器可从 GitHub 一次安装。检查脚本找不到旧位置的账本构建时，会检查 Claude Code 或 Codex 实际登记的入口。
+- **Codex 执行。** 直接要求完成剩余任务时进入 `project-next`。大账本按需查详情，能连续处理的工具步骤可以在同一轮完成。主模型仍由你选，子代理按你指定的模型运行，未指定时沿用会话默认。详见 [Codex 如何执行任务](#codex-如何执行任务)。
+- **对外发送。** 套件允许代理按任务需要提交表单、发信或共享文件。无人值守时只发你明确要求的内容。登录和付款由你本人处理。升级前请看[残余风险](#残余风险)。
 
-- **一句话起长跑**：在 Claude Code 会话里说一句“起长跑”，主控替你在新窗口里起驱动（[docs/run.md](docs/run.md)）。
-- **推送要你点同意**：代理发起的 `git push` 不再一律被拒，守卫弹出确认窗，你点了才推（[怎么推送和发布](#怎么推送和发布)）。
-- **所有权限模式都弹窗**：Claude Code 的六种权限模式下推送都走确认窗；长跑驱动起的会话带无人值守标记，直接拒绝。
-- **发布也由你点同意**：gh 对仓库、版本、PR、workflow 的写操作，带写方法的 gh api，和 npm publish 不再一律被拒，和推送一样走确认窗（[怎么推送和发布](#怎么推送和发布)）。
+| 操作 | Claude Code | Codex |
+|---|---|---|
+| 规划、执行、恢复和验收 | 支持，例 `/project-next` | 支持，例 `$project-next` |
+| 驱动在新会话中逐个执行任务 | 支持“起长跑” | 用当前会话的 `/goal` 持续执行，未提供长跑驱动 |
+| 代理推送和发布 | 交互会话须本人逐次点同意 | 守卫拒绝，无法弹出这类确认窗 |
 
-默认仍然串行。自动并行和账本改造做到试点为止，已存档，不接着做。部署和回滚见 [docs/deploy.md](docs/deploy.md)。
+默认按顺序执行。需要多个独立窗口时可按[手动并行指南](docs/manual-parallel.md)划分范围。
 
 ---
 
@@ -34,10 +42,12 @@
 - [五分钟上手](#五分钟上手)
 - [共用契约](#共用契约)
 - [7 个技能](#7-个技能)
+- [Codex 如何执行任务](#codex-如何执行任务)
 - [三条命令](#三条命令)
 - [护栏](#护栏)
 - [两个平台的设置](#两个平台的设置)
 - [部署和检查](#部署和检查)
+- [更新已有部署](#更新已有部署)
 - [怎么推送和发布](#怎么推送和发布)
 - [残余风险](#残余风险)
 - [目录说明](#目录说明)
@@ -49,7 +59,7 @@
 
 - **系统**：原生 Windows。套件只在 Windows 上部署和测过；钩子的命令行和便携 Node 都按 Windows 写。macOS 和 Linux 上只有 `scripts/bootstrap.sh`（构建和注册 project-manager），套件的其余部分没有在那里跑过。
 - **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和推送的确认窗只在 Claude Code 上有。
-- **工具**：git、系统 Node 20 以上（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：安装器 `scripts/install.mjs` 自动下载它，按仓库里写死的 SHA-256 校验后才解压（[INSTALL.md](INSTALL.md)）。
+- **工具**：Git、Windows PowerShell、npm、系统 Node 20 以上（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：安装器 `scripts/install.mjs` 自动下载它，按仓库里写死的 SHA-256 校验后才解压（[INSTALL.md](INSTALL.md)）。
 - **一个 Windows 账户**：护栏只防误操作，不做隔离（见[残余风险](#残余风险)）。
 
 ---
@@ -61,8 +71,8 @@
 3. **做**：说“把剩下的做完”。project-next 按顺序取任务、实现、验证、提交、记录，一直做到停点，不用每个任务说一次“继续”。
 4. **验收**：到了要你看的地方它会停下，列出等你验收的任务。你点名回一句，比如“T3.1–T3.5 通过，T3.3 按钮错位”。
 5. **断了接着做**：新开会话说“继续”。
-6. **不想守着**：说“起长跑”，或者在普通终端里敲[三条命令](#三条命令)里的 `run`。跑完看报告，用 `accept` 出一页验收包。
-7. **推送**：说“把 main 推上去”，在弹出的确认窗里点同意；发版本也一样，说“发布 v1.2.0”（[怎么推送和发布](#怎么推送和发布)）。
+6. 在 Claude Code 里说“起长跑”，或在普通终端用 [`run` 和 `accept`](#三条命令) 执行任务、生成验收包。Codex 用户可复用规划时生成的 `/goal`。
+7. 在 Claude Code 的交互会话里请求推送或发布，在确认窗核对地址和目标后点同意。Codex 用户请看[怎么推送和发布](#怎么推送和发布)。
 
 想随时看进度，说“进度”（只读，不改任何东西）。
 
@@ -70,7 +80,7 @@
 
 ## 共用契约
 
-两个平台读同一份契约（`templates/global-AGENTS.md`，约 50 行），部署到 `~/.claude/AGENTS.md` 和 `~/.codex/AGENTS.md`；`~/.claude/CLAUDE.md` 只写 `@AGENTS.md` 加几行 Claude 专属内容（`templates/global-claude-CLAUDE.md`）。要点：
+两个平台读同一份契约（`templates/global-AGENTS.md`），部署到 `~/.claude/AGENTS.md` 和 `~/.codex/AGENTS.md`；`~/.claude/CLAUDE.md` 只写 `@AGENTS.md` 加几行 Claude 专属内容（`templates/global-claude-CLAUDE.md`）。要点：
 
 - **优先级**：平台约束和零例外规则（不改只读目录、不访问客户数据）最先；对外发送（在浏览器里提交表单、发消息、挂商品，发邮件，共享文件，发日历邀请）代理可以自己做，不用请示，无人值守的会话只发你说过要发的，登录和付钱（下单购买、付款、转账）由你自己来；推送和发布（gh 对仓库、版本、PR、workflow 的写操作，带写方法的 gh api，npm publish）默认不做，你说了才发起，要你本人在确认窗里点同意才执行；别的 gh 写操作（issue、secret、gist 等）守卫不认、不弹窗，同样是你说了才做；其余按本轮指令 > 项目契约 > 本契约 > 技能步骤。
 - **执行循环**：取就绪任务 → 实现 → 按风险验证 → 提交 → 记录 → 取下一个，直到停点。
@@ -91,14 +101,26 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 | 技能 | 用途 | 触发说法 |
 |---|---|---|
 | **project-plan** | 项目级规划：目标、非目标、验收标准、本人验收点、风险等级和任务拆分；新项目顺带写 PRD、架构和项目契约，需求变了就评估影响、改任务；最后输出 `/goal` | “规划”“立项”“拆任务”“需求变了”“改计划” |
-| **project-next** | 按契约**循环做到停点**：取就绪任务、实现、验证、提交、记录，再取下一个；不再一次只做一个任务 | “做下一个任务”“做 T3.1–T3.5”“把剩下的做完” |
+| **project-next** | 按契约**循环做到停点**：取就绪任务、实现、验证、提交、记录，再取下一个；不再一次只做一个任务 | “自动完成这个项目剩下的所有任务”“做下一个任务”“做 T3.1–T3.5” |
 | **project-resume** | 新会话或中断后：先对一遍 git 和账本，补记已提交但账本没记的，接着按循环做 | “继续”“继续项目”“接着上次的做”“resume” |
 | **project-feedback** | 处理你本人的验收和反馈，可以批量；逐字记下原话、会话 id 和时间，处理完接着做 | “T3.1–T3.5 通过”“T3.3 不行”“验收”“驳回” |
 | **project-status** | 只读看进度：完成率、在做什么、卡在哪、等你验收的任务、预计还要多久（标明是估计） | “进度”“状态”“看板”“还剩多少”“status” |
 | **project-consult** | 要外部第二意见时，在项目文件夹里写一份自包含的提示词，由你自己复制过去；你把回答贴回来后逐条核实再记进账本 | “问问 Pro”“要个第二意见”“写个咨询提示词” |
 | **project-quick** | 小事快修：不碰门禁和接口、一次提交就能回滚、不需要重型套件时用；超出就转成正式任务 | “顺手修一下”“小改一下”“快修” |
 
-有风险的任务和里程碑，由只读的独立校验者按原始验收标准审查：Claude 用 `project-verifier` 子代理（`config/claude/agents/project-verifier.md`，只给读工具）；Codex 先由主线程只读核对。找不到证据的条目就是没满足，只有一个例外：任务做完会停下等你验收时，只有你本人能确认的条目留给你验收（ADR-009 §2.13）。旧版的其余技能已退役，退役说明见 ADR-006 §2.2；部署时会删掉用户级的旧副本。
+高风险任务和阶段门需要独立校验。Claude Code 使用只读的 `project-verifier`，Codex 交给独立的只读校验者。校验者按原始标准检查改动和证据，主会话核对结果。需要你亲自确认的任务会停在待验收，直到你明确通过或驳回。旧技能的退役记录见 [ADR-006](docs/adr-006-autoskills-3-batch1-serial-kit.md)。
+
+## Codex 如何执行任务
+
+| 你说的话 | 先做什么 |
+|---|---|
+| “自动完成这个项目剩下的所有任务” | 进入 [project-next](skills/project-next/SKILL.md)，检查运行锁、工作区和任务状态。发现中断或未对账提交时先恢复 |
+| “继续上次的任务” | [project-resume](skills/project-resume/SKILL.md) 对照提交与账本，复验中断任务，把已核实的结果交回执行循环 |
+| “T3.2 进度如何” | [project-status](skills/project-status/SKILL.md) 只查该任务。需要看全局时先读简报，再补查相关任务和依赖 |
+
+支持工具编排的客户端可把独立查询放在同一轮。验证命令逐条运行，等上一条实际退出并保留证据后才继续。检查失败、输出截断且缺少完整日志、账本回复含糊时，先查明原因再推进。客户端无法编排时逐步执行。
+
+[大账本读取示例](skills/project-next/codex-read.md)和[验证与记账示例](skills/project-next/codex-batch.md)按需读取。实际用量受恢复次数、任务难度、模型和工具输出影响。减少某个步骤的模型调用次数，不能直接推算整项任务能节省多少额度。
 
 ---
 
@@ -113,7 +135,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 | `node scripts/autoskills.mjs accept <项目目录>` | 验收包：把等你验收的任务排成一页 HTML，不起会话，不花 token | [docs/accept.md](docs/accept.md) |
 
 - 驱动和验收包都**只读账本**。任务状态仍由会话里的技能改；验收仍要你本人在会话里点名任务说通过或驳回。
-- 驱动跑着的时候，不要在同一个项目里另开会话记账：账本没有锁，两边同时写会丢更新。说“继续”的会话和处理验收的会话会先查驱动的锁，别的入口不查。
+- 驱动跑着的时候，不要在同一个项目里另开会话记账：账本没有锁，两边同时写会丢更新。直接执行、恢复和处理验收的入口都会检查运行锁。驱动自己启动的会话按无人值守规则执行。
 - 想让一个阶段里互不相干的几块同时做，见 [docs/manual-parallel.md](docs/manual-parallel.md)：规划时点名并行，主控拆好块、给出每个窗口的启动命令，你开窗口，做完由主控逐块验证、合并、记账。
 
 ---
@@ -126,9 +148,9 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
   1. 推送和发布：git push 的各种写法、gh 的写操作（repo、release、pr、workflow 里读以外的子命令）、带写方法的 gh api、npm publish。Claude 上六种权限模式（default、acceptEdits、plan、跳过权限 bypassPermissions、自动模式 auto、dontAsk）守卫都回“询问”，由 Claude Code 弹出确认窗，你点同意才执行（开着窗口时只有跳过权限的模式有人看过弹窗；dontAsk 按它的设计多半会把要问的调用直接拒掉）；读不出模式时、长跑驱动起的会话里、Codex 上，照旧拒绝。删仓库、改可见性这类撤不回来的操作也在里面，窗里的命令请看清再点；
   2. 拦写进登记只读目录的 Edit、Write、NotebookEdit（Codex 是 apply_patch），按真实路径比较；
   3. 拦子代理（带 agent_id 的调用）调账本写工具和 `set_project_dir`；
-  4. 在本仓库拦带 `-x` 或 `-X` 的 git clean（保护 `_private/` 里的运行区和部署备份；这一条是新增的，可以删）。
+  4. 在本仓库拦带 `-x` 或 `-X` 的 git clean（保护 `_private/` 里的运行区和部署备份）。
 
-  **出错即拦截，两个平台一样**：守卫出错时原因都写 stderr。Claude 上退出 2，按 `onFailure: "block"` 拦下这次调用；Codex 上输出拒绝 JSON（理由写明守卫出错和原因）并退出 0，Codex 照 JSON 拦下。Codex 上不靠退出 2，是因为 Windows PowerShell 5.1 的 `-Command` 会把退出 2 改成 1，而 Codex 只在退出 2 时拦。所以守卫或它的运行时坏了，匹配到的调用会全部被拦，恢复方法见 [docs/deploy.md](docs/deploy.md#钩子运行时缺失时怎么恢复)。每次运行写一行心跳（只记时间、平台、事件和决定），检查脚本据此确认钩子真的跑过。
+  **守卫运行时报错。** 守卫会把原因写入 stderr。Claude 上退出 2，按 `onFailure: "block"` 拦下这次调用；Codex 上输出拒绝 JSON（理由写明守卫出错和原因）并退出 0，Codex 照 JSON 拦下。Codex 上不靠退出 2，是因为 Windows PowerShell 5.1 的 `-Command` 会把退出 2 改成 1，而 Codex 只在退出 2 时拦。守卫自身报错和运行时无法启动有不同后果，见[残余风险](#残余风险)。恢复方法见 [docs/deploy.md](docs/deploy.md#钩子运行时缺失时怎么恢复)。每次运行写一行心跳（只记时间、平台、事件和决定），检查脚本据此确认钩子真的跑过。
 - **SessionStart 钩子** `hooks/session-start.mjs`（只在 Claude 注册）：startup、resume、compact 时注入几行提示和会话 id。
 - **Claude 的 deny 规则**：设置片段（`config/claude/settings.fragment.json`）里一条也没有；只读目录的 Edit、客户数据目录的 Read 由部署脚本按本地配置生成。推送和发布没有 deny 规则：deny 规则先于守卫的询问，留着就弹不了确认窗，这些命令由守卫管。对外发送类的 MCP 工具（Gmail 发信、回复、转发，Drive 共享，日历建事件、改事件、回复邀请）2026-11-23 起也没有 deny 规则，代理可以直接用。部署时会把以前写进去的那 107 条去掉（git push 10 条，gh 的写操作和 npm publish 90 条，对外发送 7 条），预演的理由里逐条列出。你自己另加的规则不动；只是你要是自己再写回这 107 条里的某一条，下次部署还会把它去掉。
 - **Codex 的规则**（`config/codex/rules/autoskills.rules`）：`prefix_rule` 拦简单形式的 git push、gh 写操作、npm publish。规则只匹配简单命令，**只当提醒**，由钩子和 pushurl 兜底。
@@ -157,21 +179,35 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 | `scripts/install.mjs` | 新机器一条命令装好：检查前提、下载并校验便携 Node、写本地配置、跑 bootstrap、预演、部署（开着的会话照样部署，先列出来）、健康检查；再跑一次不重复下载，计划为空。写给代理的步骤见 [INSTALL.md](INSTALL.md) |
 | `scripts/bootstrap.ps1` / `bootstrap.sh` | 构建 `mcp/project-manager`，按 `mcp-manifest.json` 向 Claude Code 和 Codex 注册，再检查部署前提并跑一次 deploy-kit 的 dry-run |
 | `scripts/deploy-kit.mjs` | 部署套件到用户级。默认 dry-run（只列计划）；`--apply` 先备份、记日志、出错自动回滚；`--rollback <部署 id>`；`--neutral`（测量用的中性档）；`--drill <目录>`（恢复演练）；`--init-local`（本地配置）；`--stage`（测量用的项目级副本） |
-| `scripts/check-kit.mjs` | 只读健康检查，输出 PASS、WARN、FAIL 表；`--report-only` 总是退出 0，部署前用 |
+| `scripts/check-kit.mjs` | 只读健康检查，输出 PASS、WARN、FAIL 表；`--report-only` 正常生成报告时即使有 FAIL 也退出 0，参数或配置错误仍可能退出 2 |
 | `scripts/set-pushurl.mjs` | 给仓库设 `pushurl = no_push`，或按日志恢复；deploy-kit 部署时调用它 |
 | `scripts/lint-kit.mjs` | 套件文本的检查：隐私、工具名、技能格式、旧内容、契约、源码 |
 | `scripts/autoskills.mjs` | 会话外面跑的三条命令：`run`、`stop`、`accept`（见[三条命令](#三条命令)）；不部署 |
 
-新机器的顺序：
+重开客户端后，先在各自会话里调用一次工具，让钩子写入心跳，再从仓库根目录运行检查。
 
 ```powershell
-node scripts/install.mjs                             # 一条命令装好（--dry-run 只看计划）
-node scripts/check-kit.mjs                           # 重开两个平台、在 Codex /hooks 信任钩子、各跑一次工具调用之后
+node scripts/deploy-kit.mjs --dry-run --expect-clean
+node scripts/check-kit.mjs
 ```
 
-`install.mjs` 依次调用的就是原来的几步，想一步步来也可以：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1`（构建和注册 project-manager）、`node scripts/deploy-kit.mjs --init-local`（本地配置和两个金丝雀目录）、`node scripts/deploy-kit.mjs`（dry-run）、`node scripts/deploy-kit.mjs --apply`（先关掉所有 Claude Code 和 Codex 会话）。
+第一条退出 0 表示部署计划为空。第二条核对设置、账本入口、钩子、技能和仓库规则。有 FAIL 时按报告的修复建议处理。安装器末尾使用的 `--report-only` 会保留失败行，不能仅凭退出码判断健康状态。
 
-套件自己的测试：`tests/kit/` 下每个测试文件用 `node --test tests/kit/<文件全名>` 逐个跑，再跑 `node scripts/lint-kit.mjs --check all`。不用通配：`node --test` 的通配匹配不到文件也退出 0。`deploy-kit.test.mjs` 要在没有别的会话调工具时跑，并且只在主检出跑：它最后一条核对真实的用户目录、运行区和项目根目录下各仓库的 `.git/config` 前后没有变，按主检出的本地配置找这些位置。`check-kit.test.mjs` 跑之前把 Codex 彻底退出，跑的时候也不要有别的 Claude Code 会话或窗口开着：它核对真实的 `~/.claude/settings.json` 前后没有变，别的会话一写这个文件它就失败。
+**只安装一个客户端时**，安装器只向找到的命令行客户端注册账本。健康检查仍核对 Codex 注册及两个平台的钩子心跳。未安装或未启动的客户端可能持续报 FAIL。请按平台核对每一行，特别检查正在使用的客户端是否成功注册并产生心跳。
+
+## 更新已有部署
+
+先保存工作，退出所有 Claude Code 和 Codex 会话，包括后台进程。在普通 PowerShell 里进入原克隆目录。需要从 GitHub 更新时先运行 `git pull --ff-only`。如有冲突或快进失败，先处理本地改动。
+
+1. 运行 `node scripts/install.mjs --dry-run`，核对改动范围和要移除的旧规则。
+2. 确认计划后运行 `node scripts/install.mjs`。安装器会重建并注册账本服务，沿用本地配置记录的契约加载方式和旧代理归档选项。若有部署变更，保存输出的部署 ID 和回滚命令。
+3. 重开客户端，按[部署和检查](#部署和检查)复核。若需撤销，退出客户端后按部署记录从新到旧执行 `node scripts/deploy-kit.mjs --rollback <部署 ID>`。MCP 注册需[单独撤销](INSTALL.md)。
+
+只更新套件文件时也可以按[分步部署指南](docs/deploy.md)运行 `deploy-kit.mjs`。直接使用 `--dry-run` 和 `--apply` 时，两条命令都要显式带上此前使用的非默认选项，如 `--claude-contract inline` 或 `--retire-legacy-agents`。缺省时会使用脚本默认值。
+
+## 维护者测试
+
+在 Git Bash 里对 `tests/kit/` 下每个测试文件用 `node --test tests/kit/<文件全名>` 逐个跑，再跑 `node scripts/lint-kit.mjs --check all`。不用通配：`node --test` 的通配匹配不到文件也退出 0。`deploy-kit.test.mjs` 要在没有别的会话调工具时跑，并且只在主检出跑：它最后一条核对真实的用户目录、运行区和项目根目录下各仓库的 `.git/config` 前后没有变，按主检出的本地配置找这些位置。`check-kit.test.mjs` 跑之前把 Codex 彻底退出，跑的时候也不要有别的 Claude Code 会话或窗口开着：它核对真实的 `~/.claude/settings.json` 前后没有变，别的会话一写这个文件它就失败。
 
 ---
 
@@ -208,14 +244,14 @@ git push (git remote get-url origin) <分支>
 - **登录还在**：gh 和 Windows 凭据管理器里的登录都还在。代理如果在 Codex 上用包裹形式写完整地址推送，pushurl 挡不住，只剩钩子。
 - **守卫出错即拦截**：`hook-config.json` 坏了或守卫本身出错时，匹配到的调用全部被拦，直到修好；检查脚本把自检失败、心跳缺失或过期报为 FAIL。Codex 上靠拒绝 JSON 拦截，C0 只实测了 root 线程调 MCP 工具这一种情况；Codex 钩子超时时怎么处理没测。
 - **Codex 上守卫起不来时会放行**：便携 Node 不见、`guard.mjs` 加载出错或 shell 找不到命令时，守卫没有任何输出、退出码也不是 2，Codex 就放行（Claude 照样拦）。这是 Codex 上出错即拦截剩下的缺口，由检查脚本的命令行实测和守卫心跳发现。
-- **Codex 钩子的命令写法和 matcher 没在 Codex 里跑过**：由部署冒烟（AS3-121）覆盖。Codex 钩子要单独信任，没信任的钩子不运行；检查脚本只看有没有 trusted_hash，不核对哈希。
+- **Codex 钩子需要信任。** 检查脚本会检查处理器和 `trusted_hash` 格式，并试跑已登记的命令。它不会重新计算信任哈希。更新后请在 `/hooks` 里核对，并查看实际调用产生的心跳。
 - **Codex 规则只挡简单命令**：`git -C`、`bash -lc` 或 `powershell -Command` 包裹的命令、用 `;` 串起来的复合命令都匹配不到，只剩钩子和 pushurl 兜底。
 - **间接执行能绕过守卫**：写进脚本文件再运行、Invoke-Expression、编码过的命令，守卫都看不到原命令。
 - **here-doc 和 here-string 的正文不检查**：未加引号的 bash here-doc 和 PowerShell 的 `@"..."@` 里，命令替换照样会执行，守卫看不到；真正挡推送的是 `pushurl = no_push`。
 - **Codex 这边没有读拦截**：客户数据目录的 Read 只靠 Claude 的 deny 规则。
 - **子代理写账本的拦截依赖 agent_id**：哪个平台版本不带了，规则 3 就分不出子代理和主会话。
 - **Codex 里有守卫看不到的写入工具**：`mcp__node_repl__js`、`mcp__artifact_session__js` 不在 Codex 钩子的 matcher 里；第 1 批子代理只读，所以只记为风险。
-- **Codex 上的独立校验较弱**：默认是主线程自己核对，独立性弱于 Claude 的子代理；单独开 `codex exec` 时，Windows 上只读沙箱的效果没验证过。
+- **校验者权限。** Codex 优先使用隔离历史的只读校验者。需要单独启动 `codex exec` 时，Windows 上的只读沙箱效果仍需在目标环境核验。
 - **验收原话的记录只能事后核对，不是身份证明**：同一账户下代理也能写这份记录。
 - **测量是冒烟级**：基线和第 1 批每组各跑 1 次；长跑驱动的真实试跑也只跑了 1 次（[docs/finish-trial.md](docs/finish-trial.md)）。
 
@@ -233,7 +269,7 @@ git push (git remote get-url origin) <分支>
 | `hooks/` | 守卫 `guard.mjs`、`session-start.mjs` 和 `hook-config.example.json` |
 | `scripts/` | 一条命令的安装器 `install.mjs`，部署、检查、pushurl、lint、bootstrap 脚本，第 0 步恢复工具的副本 `restore.mjs`（部署出错和回滚时用），三条命令的入口 `autoskills.mjs`；`scripts/lib/` 是共用的目标映射、TOML 定向改写、只读账本读取（`ledger-read.mjs`）、命令在项目里放文件的位置（`run-paths.mjs`），以及长跑驱动（`run/`）和验收包（`accept/`） |
 | `tests/kit/` | 套件测试（node:test，夹具全部合成） |
-| `mcp/project-manager/` | 账本 MCP 服务端，1.5.1，3.0 没有改它；工具清单见 [它的 README](mcp/project-manager/README.md)，版本记录见 [CHANGELOG](mcp/project-manager/CHANGELOG.md) |
+| `mcp/project-manager/` | 账本 MCP 服务端，版本独立于套件，仍为 1.5.1；工具清单见 [它的 README](mcp/project-manager/README.md)，版本记录见 [CHANGELOG](mcp/project-manager/CHANGELOG.md) |
 | `mcp-manifest.json` | MCP 注册的单一真源，bootstrap 读它 |
 | `docs/deploy.md` | 部署、冒烟、回滚和恢复 |
 | `docs/run.md`、`docs/accept.md`、`docs/manual-parallel.md` | 长跑驱动、验收包、手动并行的用法 |
