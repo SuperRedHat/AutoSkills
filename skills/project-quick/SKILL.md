@@ -8,8 +8,9 @@ description: '"顺手修一下""小改一下""快修"时用。只在没有进行
 快修只是省掉规划，不省掉证据：照样验证、照样提交、照样记录。证据和提交规则以自主契约为准。三个前提由代理自己判断，不停下来问用户；拿不准就当作不满足，转成正式任务。
 
 ## 1. 能不能用
-- 本会话还没调过时，用主检出的绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files；读项目契约（仓库根目录的 AGENTS.md）里的只读目录、默认验证命令和重型套件。
-- 用 `get_all_tasks(status="in_progress")` 和 `get_all_tasks(status="auto_verified")` 看有没有进行中的任务，Codex 只返回匹配的 id 和状态；本会话正在跑 project-next 的循环或 /goal 也算进行中。
+恢复或切换项目前先按 project-resume 第 1 步核实旧调用。
+- 首次或切换项目时，用主检出的绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。按 project-resume 第 2 步核对驱动锁，存活或始终不明时只读并停止。读项目契约（仓库根目录的 AGENTS.md）里的只读目录、默认验证命令和重型套件。
+- 用 `get_all_tasks(status="in_progress")` 和 `get_all_tasks(status="auto_verified")` 看有没有进行中的任务，Codex 只返回匹配的 id 和状态。本会话正在跑 project-next 的循环、/goal 或持续模式任务也算进行中。
 - 有进行中的任务或循环时不快修：用 `create_tasks` 把这件事记成任务（字段按 project-plan 第 3 步，notes 写用户原话），交给循环处理；不在本轮范围内的，在 notes 写"本轮范围外，待用户安排"，不擅自扩大范围。
 - 没有账本时照样可以快修，第 4 步的记录写进提交说明，并在汇报里写"未入账本"。
 

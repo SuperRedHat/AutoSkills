@@ -85,6 +85,59 @@ test('missing commands and truncated evidence without a full log stop verificati
 const task = { id: 'T1', status: 'in_progress', acceptance_mode: 'auto', stage_gate: false, notes: 'prior' };
 const success = step => ({ content: [{ type: 'text', text: 'Task ' + step.id + ' updated to ' + step.status + '.' }] });
 
+test('invalid commands anywhere in a batch stop before launching any process', async () => {
+  const calls = [];
+  const { verifyInOrder } = example({ exec_command(args) { calls.push(args); return { exit_code: 0 }; } });
+  for (const list of [['first', '  '], ['first', null], ['first', 1], ['first', , 'last']]) {
+    await assert.rejects(verifyInOrder(list, 'repo', () => {}), /Invalid verification/);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('a pause keeps a pending session and stops a partial transition without replay', async () => {
+  const calls = [];
+  const { verifyInOrder, finishVerified } = example({
+    exec_command({ cmd }) { calls.push(cmd); return { session_id: 7 }; },
+    write_stdin() { assert.fail('must not poll after pause'); },
+  });
+  const pause = async (step, session) => {
+    if (session === 7 || step === 'done') throw Error('paused');
+  };
+  await assert.rejects(verifyInOrder([' first ', 'second'], 'repo',
+    (_, chunk) => calls.push(chunk.session_id), pause), /paused/);
+  await assert.rejects(finishVerified(task, 'proof', step => {
+    calls.push(step.status);
+    return success(step);
+  }, pause), /paused/);
+  assert.deepEqual(calls, [' first ', 7, 'auto_verified']);
+});
+
+test('ambiguous session result cannot start another command', async () => {
+  const { verifyInOrder } = example({ exec_command() { return { session_id: 3, exit_code: 0 }; } });
+  await assert.rejects(verifyInOrder(['one', 'two'], 'repo', () => {}), /Conflicting/);
+});
+
+test('persistent work retains the same recovery, lock, user feedback and stop boundaries', () => {
+  const next = read('project-next/SKILL.md');
+  assert.match(next, /\/goal 和持续模式走同一入口/);
+  assert.match(next, /GPT-6\.3 Astra.*\/persistent.*沿用当前模型和权限/);
+  assert.match(next, /上下文压缩后按 project-resume/);
+  assert.match(page, /cell_id.*functions\.wait.*session_id.*write_stdin/);
+  const resume = read('project-resume/SKILL.md');
+  assert.match(resume.split('set_project_dir')[0], /无法确认旧调用.*停止写入/);
+  for (const skill of ['plan', 'next', 'feedback', 'consult', 'quick']) {
+    const entry = read('project-' + skill + '/SKILL.md').split('set_project_dir')[0];
+    assert.match(entry, /核实旧调用/);
+    if (skill === 'plan') assert.match(entry, /驱动锁.*只读并停止/);
+  }
+  assert.match(read('project-feedback/SKILL.md'), /用户已暂停时不续跑/);
+  assert.match(read('project-feedback/SKILL.md'), /同一主检出.*实际展示.*另有 n 项.*请用户点名/);
+  assert.match(read('project-plan/SKILL.md'), /确认后落盘\r?\n跨回合.*驱动锁和项目核对/);
+  for (const skill of ['feedback', 'consult', 'quick']) {
+    assert.match(read('project-' + skill + '/SKILL.md'), /切换项目时.*set_project_dir.*get_server_info/);
+  }
+});
+
 test('normal completion appends evidence once and keeps each manual acceptance boundary', async () => {
   const { finishVerified } = example();
   for (const [mode, gate, target] of [

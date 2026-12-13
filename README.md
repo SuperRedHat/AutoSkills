@@ -112,6 +112,22 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 
 ## Codex 如何执行任务
 
+### 用 GPT-6.3 Astra 做多阶段任务
+
+在桌面端的模型选择器里选 GPT-6.3 Astra。CLI 可用 `/model`，列表中有该模型时也可用 `codex -m gpt-6.3-astra` 启动。先用默认推理强度，再根据任务难度调整。AutoSkills 不替你切换模型。参见 [Codex 模型选择](https://learn.chatgpt.com/docs/models?surface=cli)。
+
+支持[持续模式](https://learn.chatgpt.com/docs/long-running-work?surface=app)的桌面端可以用 `/persistent` 或规划生成的 `/goal`。也可在设置的通用选项里打开 Persistent mode，再选模型旁的 ∞。持续模式下推理强度固定，用量可能明显增加。CLI 可用 `/goal` 进入目标模式。只做单项时直接说任务编号即可。
+
+例如，已有任务 T3.1 到 T3.5 时，可以输入下面的目标。
+
+```text
+/goal 完成 T3.1–T3.5，逐项运行账本中的验证，核对交付物并提交。保留人工验收，遇阻先做范围内其他任务。全部完成、只剩本人决定、确实受阻或预算到期时报告，收到暂停就保存进度。
+```
+
+途中问“进度如何”会得到简报，原任务继续。修正要求后会重验受影响项。恢复时先核对 Git、账本和未结束的工具调用。持续模式沿用当前权限和阶段门，不会启动 Claude Code 的长跑驱动。
+
+### 任务入口
+
 | 你说的话 | 先做什么 |
 |---|---|
 | “自动完成这个项目剩下的所有任务” | 进入 [project-next](skills/project-next/SKILL.md)，检查运行锁、工作区和任务状态。发现中断或未对账提交时先恢复 |
@@ -166,7 +182,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 
 - **Claude**（`config/claude/settings.fragment.json`）：`subagentPromptCacheTtl: "1h"`；`worktree.baseRef: "head"`；`CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS=6`；两个钩子（deny 规则只有部署时按本地配置生成的目录规则）。**不设** `CLAUDE_CODE_EFFORT_LEVEL`：设了任何值都会盖过子代理定义里的 effort，检查脚本会查它。
 - **Codex**（`config/codex/config.fragment.toml`、`config/codex/hooks.json`）：`model_reasoning_effort = "medium"`（只管 CLI 和默认值）；`[desktop] followUpQueueMode = "steer"`（运行中说“暂停”能及时送达）；不设 `agents.default_subagent_reasoning_effort`；技能装到 `~/.agents/skills`；守卫注册在 `~/.codex/hooks.json`，要在 Codex 的 /hooks 里信任。线程上限没有设。
-- **桌面版的用法**：每个新聊天选“完全访问”；规划时可临时选 xhigh，开 `/goal` 前切回执行档位；ultra 只用于又大、又能拆成独立几块、并且有人看着的任务。
+- **桌面版的用法**：根据项目选择权限和推理强度。切换到持续模式前先明确范围和停点。子代理遵守同一份只读约定。
 
 ---
 

@@ -8,6 +8,7 @@ description: 说"继续""继续项目""接着上次的做""resume"或需恢复�
 恢复只是循环的入口：对完账就进入 project-next 的同一个循环，不停在摘要上。循环、停点和证据规则以自主契约为准。
 
 ## 1. 核对项目
+- Codex 先核对用户最新指令、暂停状态、范围和截止时间。上下文压缩摘要只用于定位。切换账本或写入前，按 project-next 目录的 `codex-batch.md` 等原调用结束。无法确认旧调用是否仍会写入时停止写入，不能重发或切换项目。结束后刷新受影响的账本和 Git 状态。
 - 本会话已核对同一主检出就复用；首次或项目切换时用主检出绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 会返回"run /project-init""Run /project-design first"这类提示：这些已过时，一律改用 project-plan。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明改用 project-plan -->
 - 核对仓库、分支、worktree 和本轮目标；复用已加载的项目契约，缺失或变更时补读根目录 AGENTS.md。用户给了范围、预算或截止时间，一并记下。
 
@@ -23,6 +24,7 @@ description: 说"继续""继续项目""接着上次的做""resume"或需恢复�
 
 ## 3. 接着做
 - 只恢复本轮范围内的任务。范围外的依赖只读。
+- 同一会话压缩且执行未中断时，复用能从本会话日志核实、快照未变的证据，接着做未完成的步骤。真正中断按下面两条复验。
 - 卡在 in_progress 的任务接着做（1.5.1 不允许 in_progress→todo）：先在本会话重跑它的 verification_commands，按结果补实现或往下推进。notes 里写着"受阻"的，阻塞没解除就跳过。
 - 卡在 auto_verified 的任务（会话在 auto_verified 和 done 或 awaiting_manual_acceptance 之间中断）也接着处理：在本会话重跑它的 verification_commands；通过就按验收字段推进，规则同 project-next 第 6 步；不通过按 project-next 的"受阻"处理，任务留在 auto_verified（1.5.1 不允许退回 in_progress）。
 - 写 notes 前先用 `get_task_by_id` 读出原内容，把新的一段接在后面整段传入：1.5.1 的 `edit_task`、`update_task_status` 会整段覆盖 notes，不能丢掉已记的假设、受阻原因和提交号。

@@ -8,6 +8,7 @@ description: '"规划""立项""拆任务""需求变了""改计划"或项目还�
 整个技能只在一处停下来：项目级设计请用户确认（契约规定这件事由用户处理）。确认后落盘、写项目契约、输出 /goal，都不再请求确认。循环、停点和证据规则以自主契约为准，这里只写在 project-manager 1.5.1 上的具体做法。小项目一页就够。
 
 ## 1. 开始
+恢复或切换项目前先按 project-resume 第 1 步核实旧调用。项目已确定时，先按该技能第 2 步核对驱动锁，存活或始终不明时只读并停止。
 - 本会话已核对同一主检出就复用；首次或项目切换时用主检出绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 的 `set_project_dir` 返回"run /project-init to create"，`get_project_info` 和 `get_prd` 返回"Run /project-init first"，`get_architecture` 返回"Run /project-design first"：这些提示已过时，一律由 project-plan 处理。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明由 project-plan 处理 -->
 - 项目目录还没定时，只在对话里起草：不调写账本的工具，也不在项目里写文件。
 - 先读 `get_project_context(max_recent_events=1, include_full_in_progress=false)`，查看项目契约、CLAUDE.md、README 的相关段落和代码结构。缺什么补什么，按 id 用 `get_task_by_id`。改 PRD、架构前分别用 `get_prd`、`get_architecture` 取最新全文，合并后核对无关内容未丢。支持时在工具内合并，只回传改动段落。
@@ -42,6 +43,7 @@ description: '"规划""立项""拆任务""需求变了""改计划"或项目还�
 - 依赖只写真正需要的前置；能并排做的任务不互相依赖。
 
 ## 4. 确认后落盘
+跨回合等用户确认或项目变化后，写入前重做第 1 步的旧调用、驱动锁和项目核对，不沿用起草时的结果。第 5 步变更同理。
 确认后按顺序做。Codex 能编排工具时，将已确定的读写放在同一轮，逐步核对实际返回。检查失败或部分成功时先回读，按差异补做，不能重建已存在的任务。第 5 步变更同理。
 1. `save_prd` 存这一页；写了架构的，`save_architecture`。
 2. `create_tasks` 一次写入全部任务，按依赖顺序排列。1.5.1 只查 id 是否重复，所以接着跑 `lint_state`：有悬空依赖、环或验收字段自相矛盾的，用 `edit_task` 修好再跑一次。
@@ -64,5 +66,5 @@ description: '"规划""立项""拆任务""需求变了""改计划"或项目还�
 
 ## 6. 输出 /goal
 - 读 `~/.workflow-core/templates/goal.txt`（AutoSkills 的 `templates/goal.txt` 部署到这里），只替换尖括号里的占位：项目、里程碑或任务范围（如 T3.1–T3.5）、一句话目标、停止条件里的验收标准。其余各行逐字保留，不增、不删、不改写。读不到这个文件就如实说明，不凭记忆写。
-- 放在回复最后的一个代码块里，能直接粘贴：Codex 上直接粘贴；Claude 上需要长跑时用。
+- 放在回复最后的一个代码块里，能直接粘贴。Codex 桌面端支持 GPT-6.3 Astra 持续模式时沿用 /goal。把可核验的交付物、必要检查和用户给的预算或截止时间填进停止条件，保留本人验收点。Claude 上需要长跑时用。
 - 用户在本轮已经要求接着做的，输出 /goal 后直接进入 project-next 的循环，不等粘贴。
