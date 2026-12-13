@@ -8,8 +8,8 @@ import { normalizeTask, readyTasks } from '../../scripts/lib/ledger-read.mjs';
 
 const page = readFileSync(new URL('../../skills/project-next/codex-read.md', import.meta.url), 'utf8');
 const snippets = [...page.matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map(match => match[1]);
-const { taskRange, taskIndex, timing } = runInNewContext(
-  snippets.join('\n') + '\n({ taskRange, taskIndex, timing })', {},
+const { taskRange, taskIndex, timing, brief } = runInNewContext(
+  snippets.join('\n') + '\n({ taskRange, taskIndex, timing, brief })', {},
 );
 
 function task(id, status, extra = {}) {
@@ -86,6 +86,46 @@ test('irrelevant history and large notes stay out of a scoped result', () => {
   assert.deepEqual(fromIndex(rows).map(t => t.id), ['3', 'current']);
   assert.ok(JSON.stringify(rows).length < 200);
   assert.equal(tasks.at(-1).notes, 'preserve this');
+});
+
+test('only requested todos expand their own dependencies, even behind a replacement', () => {
+  const tasks = Array.from({ length: 301 }, (_, i) =>
+    task('T' + i, 'todo', { dependencies: i ? ['T' + (i - 1)] : [] }));
+  const scoped = ids => fromIndex(taskIndex(tasks, ids));
+  assert.deepEqual(scoped(['T300']).map(t => t.id), ['T299', 'T300']);
+  tasks.push(task('old', 'superseded', { replacement_task_id: 'T300' }),
+    task('new', 'todo', { dependencies: ['old'] }), task('ready', 'todo'));
+  for (const ids of [['new', 'ready'], ['T300', 'new', 'ready']]) {
+    const rows = scoped(ids);
+    assert.equal(rows.length, ids.length + 2);
+    const ready = list => readyTasks(list).map(t => t.id).filter(id => ids.includes(id));
+    assert.deepEqual(ready(rows), ready(tasks));
+    assert.deepEqual(ready(rows), ['ready']);
+  }
+});
+
+test('status retains checklists and counts without exposing old focus or notes', () => {
+  const pending = Array.from({ length: 7 }, (_, i) => task('A' + i, 'awaiting_manual_acceptance',
+    { notes: 'private history', review_checklist: ['review ' + i], stage_gate: i === 1 }));
+  const summary = { metrics: { done: 3 }, by_status: { awaiting_manual_acceptance: 7, in_progress: 2 },
+    awaiting_acceptance: pending, next_task: task('N', 'todo', { notes: 'history' }) };
+  const context = { tasks_summary: summary, recent_logs: [{ timestamp: '2026-02-02' }],
+    current_focus: { is_stale: false, updated_at: '2026-02-01', summary: 'focus' } };
+  const view = brief(context);
+  assert.equal(view.focus, undefined);
+  assert.equal(view.pending.length, 5);
+  assert.equal(view.more, 2);
+  assert.equal(view.next, 'N');
+  assert.equal(view.counts.in_progress, 2);
+  assert.equal(view.pending[1].stage_gate, true);
+  assert.deepEqual(view.pending[1].review_checklist, ['review 1']);
+  assert.doesNotMatch(JSON.stringify(view), /history/);
+  context.current_focus.updated_at = '2026-02-03';
+  assert.equal(brief(context).focus, 'focus');
+  context.current_focus.is_stale = true;
+  assert.equal(brief(context).focus, undefined);
+  pending.pop();
+  assert.throws(() => brief(context), /Recheck/);
 });
 
 test('estimate pairs completed attempts by task and ignores incomplete history', () => {

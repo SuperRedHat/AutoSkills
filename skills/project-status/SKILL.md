@@ -7,17 +7,17 @@ description: 只读查看"进度""状态""看板""还剩多少""status"，列出
 
 ## 只读（写死）
 - 只调读工具：`get_server_info`、`get_project_context`、`get_all_tasks`、`get_task_by_id`、`get_logs`、`get_current_focus`；看多个项目时用 `get_portfolio`。
-- 不调任何写账本的工具，也不调 `set_project_dir`（它会切换服务端的当前项目）。本会话还没对准这个项目时，给每个读工具传 `project_dir`（主检出的绝对路径）。
+- 不写账本，不调 `set_project_dir`。单项目查询给读工具传 `project_dir`（主检出的绝对路径），切换查询目标时不复用旧索引。
 - 不改文件、不提交、不写 `.autoskills/`；git 只读（`git status --short`、`git log --oneline`）。
 - 在循环中被问到进度时，简短答完接着做，不取消正在执行的目标。
 
 ## 1. 读
-- Codex 能编排时，同轮发起简报和所需的估时查询，检查每个结果，再按计数补查。已有同一快照就复用，单项问题只查该项。
-- 简报先用 `get_project_context(max_recent_events=0, include_full_in_progress=false)`。看 tasks_summary 的 metrics、by_status、awaiting_acceptance（含 review_checklist）、next_task、next_task_blocked_reason 和 current_focus。此时 in_progress_tasks 为空，按 by_status 判断是否需用 `get_all_tasks(status="in_progress")` 补查。只问单项用 `get_task_by_id`。
+- 单项只用 `get_task_by_id`。全局查询按需估时。Codex 可同轮取简报和估时样本，检查返回后按计数补查。复用同一快照。
+- 简报用 `get_project_context(max_recent_events=1, include_full_in_progress=false)`。按相邻技能示例的 `brief` 提取计数、待验收清单、下一任务和受阻原因，用最近事件核对焦点。in_progress_tasks 为空时仍按 by_status 判断是否需用 `get_all_tasks(status="in_progress")` 补查。
 - Codex 先在工具内筛出显示字段、阻塞原因和验收清单。查依赖按 id 追踪；需要全局诊断时用任务索引。估时用 `get_logs(kind="task_transition", n=50)`，只返回配对后的样本数和中位数。示例见相邻技能 `../project-next/codex-read.md`。不能预处理时用相同的读工具逐项核对。
 
 ## 2. 判断
-- 在做什么：in_progress 的任务；current_focus 没过期时附上它的 summary。
+- 在做什么：以 in_progress 的任务为准。current_focus 未过期且与最新状态一致才附 summary，冲突时说明差异。
 - 卡在哪：
   - notes 里写着"受阻"的任务，附原因；
   - next_task_blocked_reason 不是 none 或 all_done 时，说明是哪种；
