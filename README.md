@@ -30,7 +30,7 @@ node scripts/install.mjs --dry-run
 |---|---|---|
 | 规划、执行、恢复和验收 | 支持，例 `/project-next` | 支持，例 `$project-next` |
 | 驱动在新会话中逐个执行任务 | 支持“起长跑” | 用当前会话的 `/goal` 持续执行，未提供长跑驱动 |
-| 代理推送和发布 | 交互会话须本人逐次点同意 | 守卫拒绝，无法弹出这类确认窗 |
+| 代理推送和发布 | 交互会话须本人逐次点同意 | Windows 交互会话可逐次确认推送当前 GitHub 分支，直接推送命令和发布仍拦截 |
 
 默认按顺序执行。需要多个独立窗口时可按[手动并行指南](docs/manual-parallel.md)划分范围。
 
@@ -58,7 +58,7 @@ node scripts/install.mjs --dry-run
 ## 前提
 
 - **系统**：原生 Windows。套件只在 Windows 上部署和测过；钩子的命令行和便携 Node 都按 Windows 写。macOS 和 Linux 上只有 `scripts/bootstrap.sh`（构建和注册 project-manager），套件的其余部分没有在那里跑过。
-- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和推送的确认窗只在 Claude Code 上有。
+- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和发布确认窗只在 Claude Code 上有。
 - **工具**：Git、Windows PowerShell、npm、系统 Node 20 以上（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：安装器 `scripts/install.mjs` 自动下载它，按仓库里写死的 SHA-256 校验后才解压（[INSTALL.md](INSTALL.md)）。
 - **一个 Windows 账户**：护栏只防误操作，不做隔离（见[残余风险](#残余风险)）。
 
@@ -229,7 +229,13 @@ node scripts/check-kit.mjs
 
 ## 怎么推送和发布
 
-**让代理推**（只在 Claude Code 上）：在开着窗口的会话里说一句“把 <分支> 推上去”。代理从 origin 取地址，写完整地址推送；守卫弹出确认窗，你看清推到哪个地址、哪个分支，点同意才推，点拒绝就不推。每次推送点一次。六种权限模式下守卫回的都是询问。开着窗口时只有跳过权限的模式有人看过弹窗；自动模式（auto）里是分类器替人回答提示，钩子的询问会不会每次都送到确认窗还没有人看过，头一次在这个模式下推送时请留意是不是你自己点的（量过什么、哪些没人看过，见 [docs/push-consent-probe.md](docs/push-consent-probe.md)）。长跑驱动起的会话带着无人值守的标记（环境变量 `AUTOSKILLS_UNATTENDED=1`），守卫见到就直接拒绝推送；别的无头会话（`claude -p`）里没有人能点，推不了；Codex 上照旧全拦。
+**Codex 推送 GitHub 分支（Windows）**。部署本版并重开交互会话后，明确说“把当前分支推到 GitHub”。也可以在交代任务时说“验收通过后把当前分支推到 GitHub”。只有提出了推送要求才会发起。请核对 Windows 确认窗里的本地仓库、GitHub URL、分支和完整提交号。每次点“是”只允许推送该提交到同名分支一次。点“否”、无窗、超时两分钟或确认期间目标变化都会停止。
+
+要求 `origin` 是唯一的 `https://github.com/组织名或用户名/仓库名.git` 地址（可省略 `.git`），且已由本人登录。入口只支持普通 ASCII 分支名，不接受 SSH 地址、地址改写、标签、强推、发布或无人值守。推送后会读回远端提交号。若无法核实，先检查远端，不能自动重试。
+
+[确认入口](skills/project-next/github-push.mjs)随技能部署。它使用独立的 Windows 窗口。[Codex 原生钩子](https://learn.chatgpt.com/docs/hooks#pretooluse)目前不支持 `permissionDecision: "ask"`，直接推送命令仍由原有规则和守卫拦截。此功能需要可信的本地桌面、Git 安装、仓库配置与钩子，无法防御恶意本地进程或桌面自动点击。无人值守标记只覆盖已标记的会话，交互窗口仍须本人操作。
+
+**Claude Code 推送**：在开着窗口的会话里说一句“把 <分支> 推上去”。代理从 origin 取地址，写完整地址推送；守卫弹出确认窗，你看清推到哪个地址、哪个分支，点同意才推，点拒绝就不推。每次推送点一次。六种权限模式下守卫回的都是询问。开着窗口时只有跳过权限的模式有人看过弹窗；自动模式（auto）里是分类器替人回答提示，钩子的询问会不会每次都送到确认窗还没有人看过，头一次在这个模式下推送时请留意是不是你自己点的（量过什么、哪些没人看过，见 [docs/push-consent-probe.md](docs/push-consent-probe.md)）。长跑驱动起的会话带着无人值守的标记（环境变量 `AUTOSKILLS_UNATTENDED=1`），守卫见到就直接拒绝推送；别的无头会话（`claude -p`）里没有人能点，推不了。
 
 **让代理发布**（只在 Claude Code 上）：说一句“发布 v1.2.0”“开个 PR”“把这个包发到 npm”。代理发起 gh 或 npm 的命令，守卫照样弹确认窗，窗里写着命令原文，你点同意才执行。发一个版本通常要点两次：推标签一次，建 Release 一次。能弹窗、不能弹窗的情况和推送完全一样。对外发送（邮件、日历邀请、共享文件，浏览器里提交表单）不在确认窗里：2026-11-23 起代理可以自己做，不弹窗，见“共用契约”和“残余风险”。
 

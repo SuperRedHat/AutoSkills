@@ -1,6 +1,6 @@
 ---
 name: project-next
-description: 点名任务、说"自动完成这个项目剩下的所有任务""做下一个任务""做 T3.1–T3.5""把剩下的做完"时直接进入执行循环。也处理"起长跑""挂着跑""跑到几点"和 Codex 持续模式下的项目执行。
+description: 点名任务、说"自动完成这个项目剩下的所有任务""做下一个任务""做 T3.1–T3.5""把剩下的做完"时直接进入执行循环。也处理"起长跑""挂着跑""跑到几点"、Codex 持续执行和明确请求推送到 GitHub。
 ---
 
 # /project-next — 循环做到停点
@@ -8,6 +8,7 @@ description: 点名任务、说"自动完成这个项目剩下的所有任务""�
 循环、停点、证据和提交规则以自主契约为准，这里只写在 project-manager 1.5.1 上的具体做法。不要做完一个任务就结束回合。
 
 ## 开始
+只要求 Codex 推送时，核对项目和运行锁后直接走“Codex 推送”，不认领其他任务。
 恢复或切换项目前先按 project-resume 第 1 步核实旧调用。
 1. 本会话已核对同一主检出就复用；首次或项目切换时用主检出绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 会返回"run /project-init""Run /project-design first"这类提示：这些已过时，一律改用 project-plan。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明改用 project-plan -->
 2. 复用已加载的项目契约，缺失或变更时补读根目录 AGENTS.md。记下范围、验证命令、本人验收点和"待验收不挡下游"一项。
@@ -51,7 +52,7 @@ Codex 支持工具编排时，独立读取一起发起、逐项检查，有依�
 ### 5. 提交
 - Conventional Commits，说明里带任务 id，例如 `feat(api): add export endpoint (T3.2)`。
 - 按 files 逐项 `git add` 仓库路径（含删除，排除括号说明），禁用 -A、`.` 和 -f。必要的额外文件逐个暂存，提交说明和 notes 都写明路径与理由。
-- 循环里不推送、不发布。用户本人说了才发起，做法照自主契约的推送和发布条款：推送从 origin 取地址、写完整地址，不向用户要地址，不改 pushurl；没弹确认窗或被拒绝就照实说。
+- 默认不推送、不发布。本人明确要求才在约定条件满足后发起。Codex 推送按下节专用入口。其余按自主契约，不改 pushurl，不向用户要地址。
 - 暂存后核对范围，提交成功才用 `git rev-parse HEAD` 读提交号，写进 notes 或 `add_log`。Codex 可在同轮按顺序核对这些结果。只改了 `_private/` 等不进 git 的路径时，在 notes 写"未提交：<原因>"。
 
 ### 6. 推进状态，取下一个
@@ -60,6 +61,11 @@ Codex 支持工具编排时，独立读取一起发起、逐项检查，有依�
   - acceptance_mode=manual，或 milestone_manual 且 stage_gate=true：改成 awaiting_manual_acceptance，把 review_checklist 和证据位置列给用户。
 - 只用这些迁移：todo→in_progress→auto_verified→done 或 awaiting_manual_acceptance。awaiting_manual_acceptance 之后只交给 project-feedback 处理用户本人的验收，这里不改它。
 - 核对停点及截止时间（每项结束用命令查时间，来不及的不开始）。同轮按第 1 步取下一项。待验收只影响相关依赖，不能越过阶段门或本轮范围。
+
+## Codex 推送
+仅本人明确要求、本人在场、Windows 本地交互式 Codex 根线程使用。无人值守、已暂停、驱动在跑或状态不明时不发起。先核对当前分支、提交历史、目标和用户指定的条件，不能多推其他改动。若请求与当前同名分支不符，不擅自改目标。
+
+在目标仓库根目录仅调用已部署的 `node "$HOME/.agents/skills/project-next/github-push.mjs"`，无附加参数。需要唯一且无凭据的 GitHub HTTPS origin。Windows 确认窗必须由用户本人点“是”，不能代点。等原调用结束，按返回报告地址、分支和核实的远端提交。未部署、拒绝、无窗、失败或结果不明均如实报告，不重试，不改写命令，不在直接命令已被拒后改用此入口。需要登录交本人处理。标签、强推和发布不走此入口。
 
 ## 受阻
 - 1.5.1 没有 blocked 状态：任务保持 in_progress，用 `edit_task` 在 notes 写"受阻：<原因、已试过什么、需要什么>"，并 `add_log`。
