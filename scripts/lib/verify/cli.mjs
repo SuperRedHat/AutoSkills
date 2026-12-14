@@ -66,6 +66,7 @@ Exit codes: 0 every command exited 0 (--check: the evidence still stands); 1 a c
   guard asks about goes through the session's own tool; a deploy is the owner's to run.
 `;
 
+const KIT_READ_HINT = '  A command that only reads a kit script (a lint, a diff, a syntax check) is stopped by its text as well: if that is the case, run the commands with the session\'s own tool. A call that really deploys is never the session\'s to run: it waits for the owner.';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const INDEX_NAME = 'verification.log';
 const DEFAULT_TIMEOUT_MIN = 30;
@@ -176,7 +177,7 @@ export function kitDeploy(command, checkout) {
 /**
  * The commands that must not start here: [{n, command, why}]. Those the guard would stop, ask about or cannot read
  * (a finding in the dialect of the shell the command will run in counts; so does a command that shell's reading
- * cannot parse), and the kit's own deploy (kitDeploy; checkout: where the commands would run).
+ * cannot parse), and the kit's own deploy (kitDeploy; checkout: where the commands would run; kit: true marks those).
  */
 export function guardFindings(commands, shell, checkout = null) {
   const dialect = shell === 'bash' ? 'bash' : 'ps';
@@ -191,8 +192,8 @@ export function guardFindings(commands, shell, checkout = null) {
       if (!(err instanceof ParseError)) throw err;
       why = `the guard cannot read it (${err.message})`;
     }
-    why = why ?? kitDeploy(command, checkout);
-    if (why) found.push({ n: i + 1, command, why });
+    const kit = why ? null : kitDeploy(command, checkout);
+    if (why || kit) found.push({ n: i + 1, command, why: why ?? kit, kit: Boolean(kit) });
   });
   return found;
 }
@@ -336,6 +337,8 @@ async function pass(p, io, deps) {
   if (flagged.length) {
     io.stderr.write(`autoskills verify: nothing was run. ${flagged.length} of ${p.commands.length} command(s) must not start here; what the guard asks about goes through the session's own tool, a deploy is the owner's:\n`);
     for (const f of flagged) io.stderr.write(`  ${f.n} ${oneLine(f.command)}\n    ${f.why}\n`);
+    // A kit script is found by its name in the text, so a lint, a diff or a syntax check of it lands here too.
+    if (flagged.some((f) => f.kit)) io.stderr.write(`${KIT_READ_HINT}\n`);
     return 3;
   }
   // The shell is found before anything is written: a missing bash is a failure of the pass, not of command 1.

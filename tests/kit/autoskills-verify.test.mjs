@@ -109,6 +109,7 @@ function files(dir) {
   return out;
 }
 
+const READ_HINT = "A command that only reads a kit script (a lint, a diff, a syntax check) is stopped by its text as well: if that is the case, run the commands with the session's own tool. A call that really deploys is never the session's to run: it waits for the owner.";
 const AT = new Date('2026-12-14T08:00:00.000Z');
 const clock = { now: () => AT };
 
@@ -401,7 +402,8 @@ describe('the guard reads every command before any of them runs', () => {
     for (const c of reads) assert.equal(kitDeploy(c, kit.proj), null, c);
     // It errs towards stopping: a command that only names the file is stopped too, and the session runs it itself.
     assert.match(kitDeploy('node scripts/lint-kit.mjs --check privacy --path scripts/install.mjs', kit.proj) ?? '', /installs the kit/);
-    assert.deepEqual(guardFindings(['node pass.mjs', 'node scripts/install.mjs'], 'bash', kit.proj).map((f) => f.n), [2]);
+    assert.deepEqual(guardFindings(['node pass.mjs', 'node scripts/install.mjs'], 'bash', kit.proj).map((f) => [f.n, f.kit]), [[2, true]]);
+    assert.deepEqual(guardFindings(['git push', 'node scripts/deploy-kit.mjs --apply', 'git push && node scripts/deploy-kit.mjs --apply'], 'bash').map((f) => [f.n, f.kit]), [[1, false], [2, true], [3, false]]);
     assert.deepEqual(guardFindings(['node pass.mjs', 'node scripts/install.mjs'], 'bash', other.proj), []);
     assert.deepEqual(guardFindings(['node pass.mjs', 'node scripts/install.mjs'], 'bash'), []);
   });
@@ -416,6 +418,14 @@ describe('the guard reads every command before any of them runs', () => {
     const r = await verify([p.proj, '--task', 'T1', '--checkout', kit, '--label', 'dev1'], clock);
     assert.equal(r.code, 3);
     assert.match(r.err, /\n  2 node scripts\/install\.mjs\n    it installs the kit to the user level/);
+    assert.ok(r.err.endsWith(`\n  ${READ_HINT}\n`), r.err);
+
+    // A syntax check of a kit script is stopped by its text too; the message says what to do with it.
+    const lint = project([T('T1', ['node trace.mjs early', 'bash -n scripts/bootstrap.sh'])]);
+    const read = await verify([lint.proj, '--task', 'T1', '--checkout', kit, '--label', 'dev1'], clock);
+    assert.equal(read.code, 3);
+    assert.ok(read.err.endsWith(`\n    it writes the user level or other repositories (bootstrap without --dry-run): the owner runs it in a plain terminal\n  ${READ_HINT}\n`), read.err);
+    assert.deepEqual(lint.trace(), []);
     assert.deepEqual(p.trace(), []);
     assert.equal(fs.existsSync(runsDir(p.proj)), false);
   });
@@ -429,6 +439,7 @@ describe('the guard reads every command before any of them runs', () => {
       assert.equal(r.out, '');
       assert.match(r.err, /^autoskills verify: nothing was run\. 1 of 3 command\(s\) must not start here; what the guard asks about goes through the session's own tool, a deploy is the owner's:\n/);
       assert.ok(r.err.includes(`\n  2 ${command}\n`), r.err);
+      assert.equal(r.err.includes(READ_HINT), /deploy-kit/.test(command), 'the note on commands that only read is for kit scripts');
       assert.deepEqual(p.trace(), []);
       assert.deepEqual(files(p.proj), before);
     });
