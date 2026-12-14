@@ -9,8 +9,9 @@
 // anything runs, every command is put to the guard's own reading (checkCommand): one that would push, publish or
 // clean ignored files, or that the guard cannot read, stops the whole pass with exit 3, and the session runs that
 // command through its tool, where the guard and the owner's consent dialog see it. The kit's own deploy stops the
-// pass the same way (deploy-kit with --apply, --rollback or --neutral; in a checkout of the kit, install.mjs
-// without --dry-run): the guard has no rule for it, and the owner runs it in a plain terminal.
+// pass the same way (deploy-kit with --apply, --rollback or --neutral; in a checkout of the kit also install.mjs
+// and bootstrap without --dry-run, restore.mjs --apply and set-pushurl.mjs --apply or --revert): the guard has no
+// rule for it, and the owner runs it in a plain terminal.
 // What stays as with any script a session starts: the session's permission rules and prompts do not see the
 // commands one by one. They are the verification commands of the task, written when the task was planned.
 //
@@ -60,8 +61,9 @@ Evidence: <project>/.autoskills/runs/<task or name>/<label>/<n>.log, record.json
 Exit codes: 0 every command exited 0 (--check: the evidence still stands); 1 a command failed, was ended at the
   timeout or could not start, there is no command to run, the ledger cannot be read, or --check found the evidence
   missing or stale; 2 usage error; 3 the guard would stop or ask about a command, or a command is the kit's own
-  deploy (deploy-kit --apply, --rollback, --neutral): nothing was run. A command the guard asks about goes through
-  the session's own tool; a deploy is the owner's to run.
+  deploy (deploy-kit --apply, --rollback, --neutral; in a checkout of the kit also install.mjs and bootstrap
+  without --dry-run, restore.mjs --apply, set-pushurl.mjs --apply or --revert): nothing was run. A command the
+  guard asks about goes through the session's own tool; a deploy is the owner's to run.
 `;
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -133,12 +135,22 @@ const KIT_INSTALL_READS = flagRe('dry-run|help');
 const KIT_INSTALL = /(?<![A-Za-z0-9._-])install\.mjs(?![A-Za-z0-9._-])/i;
 const KIT_FILES = ['scripts/deploy-kit.mjs', 'scripts/install.mjs', 'hooks/guard.mjs'];
 const isKitCheckout = (dir) => KIT_FILES.every((f) => fs.existsSync(path.join(dir, ...f.split('/'))));
+const scriptRe = (name) => new RegExp(`(?<![A-Za-z0-9._-])${name}(?![A-Za-z0-9._-])`, 'i');
+// The other scripts of the kit that write the user level or other repositories: [what the finding names, the script,
+// what makes a call of it a write]. bootstrap registers the ledger server for the user, restore.mjs writes a backup
+// back over the user's files, set-pushurl.mjs rewrites the remotes of the repositories under a folder.
+const KIT_WRITERS = [
+  ['bootstrap without --dry-run', scriptRe('bootstrap\\.(?:sh|ps1)'), (part) => !/(?<![A-Za-z0-9-])(?:--dry-run|--help|-DryRun|-Help)(?![A-Za-z0-9-])/i.test(part)],
+  ['restore.mjs --apply', scriptRe('restore\\.mjs'), (part) => flagRe('apply').test(part)],
+  ['set-pushurl.mjs --apply or --revert', scriptRe('set-pushurl\\.mjs'), (part) => flagRe('apply').test(part) || (flagRe('revert').test(part) && !flagRe('dry-run').test(part))],
+];
 
 /**
  * Why a command is the kit's own deploy, or null. The guard has no rule for it, so it is read here, from the text
  * of the command and broadly on purpose: any command that names deploy-kit together with --apply, --rollback or
  * --neutral, quoted or inside another shell or not; and, when the commands run in a checkout of the kit, a part of
- * the command (between ; & | and line ends) that names install.mjs without --dry-run or --help.
+ * the command (between ; & | and line ends) that names install.mjs without --dry-run or --help, or one of
+ * KIT_WRITERS in a call that writes.
  * It keeps a mistake from running, not intent, and errs towards stopping: the text is read as it stands, so a name
  * or a flag split by quotes, an escape, a variable or a wildcard is not seen (the guard strips those for a push;
  * nothing does here), nor is a deploy that a script file starts, like a push a script file starts. And a command
@@ -148,9 +160,15 @@ export function kitDeploy(command, checkout) {
   if (/deploy-kit/i.test(command) && KIT_DEPLOY_FLAGS.test(command)) {
     return 'it deploys the kit to the user level (deploy-kit --apply, --rollback or --neutral): the owner runs it in a plain terminal';
   }
-  if (checkout && KIT_INSTALL.test(command) && isKitCheckout(checkout)
-    && command.split(/[;&|\r\n]+/).some((part) => KIT_INSTALL.test(part) && !KIT_INSTALL_READS.test(part))) {
+  if (!checkout || !isKitCheckout(checkout)) return null;
+  const parts = command.split(/[;&|\r\n]+/);
+  if (parts.some((part) => KIT_INSTALL.test(part) && !KIT_INSTALL_READS.test(part))) {
     return 'it installs the kit to the user level (install.mjs without --dry-run): the owner runs it in a plain terminal';
+  }
+  for (const [what, script, writes] of KIT_WRITERS) {
+    if (parts.some((part) => script.test(part) && writes(part))) {
+      return `it writes the user level or other repositories (${what}): the owner runs it in a plain terminal`;
+    }
   }
   return null;
 }

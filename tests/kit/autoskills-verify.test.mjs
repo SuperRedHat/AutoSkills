@@ -381,6 +381,24 @@ describe('the guard reads every command before any of them runs', () => {
       'node scripts/install.mjs --dry-run\nnode scripts/install.mjs', 'node scripts/install.mjs --dry-run | node scripts/install.mjs --allow-running']) {
       assert.match(kitDeploy(c, kit.proj) ?? '', /installs the kit/, c);
     }
+    // The other scripts of the kit that write the user level or other repositories, in the calls that write.
+    const writes = [
+      ['bash scripts/bootstrap.sh', /bootstrap without --dry-run/], ['bash ./scripts/bootstrap.sh --force', /bootstrap without --dry-run/],
+      ['powershell -NoProfile -File scripts/bootstrap.ps1', /bootstrap without --dry-run/], ['powershell -File scripts\\bootstrap.ps1 -Force -Dry', /bootstrap without --dry-run/],
+      ['node scripts/restore.mjs --backup b --apply', /restore\.mjs --apply/], ['node scripts/restore.mjs --backup b --only claude --apply', /restore\.mjs --apply/],
+      ['node scripts/set-pushurl.mjs --root r --apply', /set-pushurl\.mjs --apply or --revert/], ['node scripts/set-pushurl.mjs --revert log.json', /set-pushurl\.mjs --apply or --revert/],
+      ['bash scripts/bootstrap.sh --dry-run && bash scripts/bootstrap.sh', /bootstrap without --dry-run/],
+    ];
+    const reads = ['bash scripts/bootstrap.sh --dry-run', 'bash scripts/bootstrap.sh --help', 'powershell -File scripts/bootstrap.ps1 -DryRun', 'powershell -File scripts/bootstrap.ps1 -dryrun',
+      'node scripts/restore.mjs --backup b', 'node scripts/restore.mjs --backup b --target-root t', 'node scripts/set-pushurl.mjs --root r --dry-run',
+      'node scripts/set-pushurl.mjs --revert log.json --dry-run', 'node --test tests/kit/set-pushurl.test.mjs', 'node --test tests/kit/bootstrap.test.mjs', 'node scripts/restore-notes.mjs --apply'];
+    for (const [c, why] of writes) {
+      assert.match(kitDeploy(c, kit.proj) ?? '', why, c);
+      assert.match(kitDeploy(c, kit.proj), /^it writes the user level or other repositories \(.*\): the owner runs it in a plain terminal$/, c);
+      assert.equal(kitDeploy(c, other.proj), null, c);
+      assert.equal(kitDeploy(c, null), null, c);
+    }
+    for (const c of reads) assert.equal(kitDeploy(c, kit.proj), null, c);
     // It errs towards stopping: a command that only names the file is stopped too, and the session runs it itself.
     assert.match(kitDeploy('node scripts/lint-kit.mjs --check privacy --path scripts/install.mjs', kit.proj) ?? '', /installs the kit/);
     assert.deepEqual(guardFindings(['node pass.mjs', 'node scripts/install.mjs'], 'bash', kit.proj).map((f) => f.n), [2]);
