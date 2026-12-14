@@ -80,7 +80,11 @@ export function shellSpec(shell, command, env = process.env) {
   return { cmd: 'powershell.exe', argv: ['-NoProfile', '-NonInteractive', '-Command', command] };
 }
 
-function runOne({ spec, cwd, env, timeoutMs, logFile, command }) {
+/**
+ * Run one command to its end, its output into logFile: {exit_code, ms, timed_out, error}. exit_code is null when the
+ * command was ended at the timeout or could not start. `tag` names the caller in the notes the log ends with.
+ */
+export function runOne({ spec, cwd, env, timeoutMs, logFile, command, tag = 'driver' }) {
   return new Promise((resolve) => {
     const started = Date.now();
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
@@ -90,7 +94,7 @@ function runOne({ spec, cwd, env, timeoutMs, logFile, command }) {
     try {
       child = spawn(spec.cmd, spec.argv, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) {
-      log.end(`\n[driver] could not start: ${e.message}\n`, () => resolve({ exit_code: null, ms: 0, timed_out: false, error: e.message }));
+      log.end(`\n[${tag}] could not start: ${e.message}\n`, () => resolve({ exit_code: null, ms: 0, timed_out: false, error: e.message }));
       return;
     }
     let timedOut = false;
@@ -102,7 +106,7 @@ function runOne({ spec, cwd, env, timeoutMs, logFile, command }) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      const tailNote = timedOut ? `\n[driver] ended after ${Math.round(timeoutMs / 1000)} s without finishing\n` : `\n[driver] exit ${code}\n`;
+      const tailNote = timedOut ? `\n[${tag}] ended after ${Math.round(timeoutMs / 1000)} s without finishing\n` : `\n[${tag}] exit ${code}\n`;
       log.end(tailNote, () => resolve({ exit_code: timedOut ? null : code, ms: Date.now() - started, timed_out: timedOut, error: error || null }));
     };
     child.on('error', (e) => finish(null, e.message));
