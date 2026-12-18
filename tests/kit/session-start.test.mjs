@@ -303,6 +303,13 @@ describe('the kit command line', () => {
     assert.equal(kitCommandOf({ kit_repo: `/${'𠀀'.repeat(259)}` }, () => true) !== null, true, '260 characters, counted as characters');
     assert.equal(kitCommandOf({ kit_repo: `/${'𠀀'.repeat(260)}` }, () => true), null);
     assert.equal(kitCommandOf({ kit_repo: path.join(REPO, 'no-such-folder') }), null, 'the real file check');
+    for (const quote of '\u2018\u2019\u201a\u201b\u201c\u201d\u201e') {
+      assert.equal(kitCommandOf({ kit_repo: '/opt/kit' + quote + 'folder' }, () => true), null);
+    }
+    for (const suffix of ['/unrelated words/..', '\\unrelated words\\..\\', '/unrelated words\\../']) {
+      assert.equal(kitCommandOf({ kit_repo: fwd(REPO) + suffix }), null);
+      assert.equal(kitCommandOf({ kit_repo: fwd(REPO) + suffix }, () => true), null);
+    }
     assert.equal(kitCommandOf({ kit_repo: fwd(REPO) }), `node "${fwd(REPO)}/scripts/autoskills.mjs"`);
     for (const name of ['ledger', 'verify']) assert.ok(name in COMMANDS, `the entry the line names has the ${name} command`);
     const withKit = hintText('id', 'startup', 'node "/opt/kit/scripts/autoskills.mjs"').split('\n');

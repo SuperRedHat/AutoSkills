@@ -30,7 +30,7 @@ description: '"顺手修一下""小改一下""快修"时用。只在没有进行
 ## 4. 修、验证、提交、记录
 - 改动只限这件事本身；顺手发现的别的问题记下来，不一起改。
 - 在仓库根目录跑项目契约里的默认验证命令和相关测试，打印命令、退出码和日志位置；失败就修，修不好就按第 3 步转正式任务。
-- Claude：SessionStart 提示里有“套件命令”时，可用 `<套件命令> verify <主检出> --name <英文简名> --cmd "<命令>"`（每条命令一个 `--cmd`）一次跑完并留日志，其余选项和退出码同 project-next 第 3 步。提示里没有套件命令时照原来的做法逐条执行。
+- Claude：提示里有套件命令时，可用 `<套件命令> verify <主检出> --checkout <干活的检出> --name <英文简名> --cmd "<命令>"`（每条一个 `--cmd`），其余同 project-next 第 3 步。提示里没有套件命令时照原来的做法逐条执行。
 - 提交：Conventional Commits，说明里写 `quick`，如 `fix(ui): correct label typo (quick)`；只 `git add` 改动的文件，不用 -A，不用 `.`，也不用 -f。提交号用 `git rev-parse HEAD` 读出。
 - `add_log` 记一条：type 写 "quick_fix"，kind 写 "note"；message 写改了什么、为什么、三个前提各自怎么判断的、验证命令和退出码、提交号；entities 写成对象，如 `{"commit": "<提交号>", "files": ["src/ui/label.ts"]}`。
 - 汇报：改了什么、命令和退出码、提交号；转成正式任务的，写任务 id 和原因。

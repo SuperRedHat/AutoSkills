@@ -81,7 +81,7 @@ describe('the Codex push steps', () => {
     assert.equal(sentences.length, 11);
     for (const s of sentences) assert.ok(page.includes(s), s);
 
-    const next = skill('project-next');
+    const next = skill('project-next').replaceAll('\r\n', '\n');
     for (const s of sentences) assert.ok(!next.includes(s), `not kept twice: ${s.slice(0, 24)}`);
     const section = next.slice(next.indexOf('## Codex 推送\n'), next.indexOf('## 受阻\n'));
     assert.equal(section, '## Codex 推送\n仅本人明确要求推送、本人在场、Windows 本地交互式 Codex 根线程时，读同目录的 `codex-push.md` 并照它做。其他情况不读。\n\n');
@@ -102,7 +102,7 @@ const KIT_LINES = [
   ['project-next', 'verify <主检出> --task <id> --checkout <干活的检出>', NO_KIT_RUN],
   ['project-feedback', 'ledger <主检出> range <首>..<尾>', NO_KIT_READ],
   ['project-status', 'ledger <主检出> brief', NO_KIT_READ],
-  ['project-quick', 'verify <主检出> --name <英文简名> --cmd "<命令>"', NO_KIT_RUN],
+  ['project-quick', 'verify <主检出> --checkout <干活的检出> --name <英文简名> --cmd "<命令>"', NO_KIT_RUN],
 ];
 const kitLines = (name) => skill(name).split(/\r?\n/).filter((l) => l.includes('<套件命令>'));
 
@@ -151,8 +151,8 @@ function project() {
 }
 
 /** The arguments of a command as a skill writes it, the placeholders filled in. */
-function argsOf(template, proj) {
-  const fill = { '<主检出>': proj, '<首>..<尾>': 'T1..T3', '<id>': 'T1', '<干活的检出>': proj, '<英文简名>': 'quick-demo', '"<命令>"': 'node pass.mjs' };
+function argsOf(template, proj, checkout = proj) {
+  const fill = { '<主检出>': proj, '<首>..<尾>': 'T1..T3', '<id>': 'T1', '<干活的检出>': checkout, '<英文简名>': 'quick-demo', '"<命令>"': 'node pass.mjs' };
   const args = template.split(' ').map((word) => fill[word] ?? word);
   for (const a of args) assert.doesNotMatch(a, /^<|^"</, `a placeholder the test does not know: ${a}`);
   return args;
@@ -231,7 +231,10 @@ describe('the kit commands the skills give Claude Code', () => {
     assert.equal(fs.existsSync(path.join(runsDir(proj), 'T4')), false);
 
     // project-quick: commands that are not in the ledger, one --cmd each.
-    const quick = await run(KIT_LINES[4][1], '--cmd', 'node pass.mjs', '--shell', 'bash', '--label', 'q1');
+    const checkout = project();
+    fs.writeFileSync(path.join(checkout, 'only-here.mjs'), 'process.exit(0);\n');
+    const quick = await kit([...argsOf(KIT_LINES[4][1], proj, checkout),
+      '--cmd', 'node only-here.mjs', '--shell', 'bash', '--label', 'q1']);
     assert.equal(quick.code, 0, quick.out + quick.err);
     assert.match(quick.out, /^ {2}result: passed, 2 of 2 command\(s\) exited 0$/m);
     assert.ok(fs.existsSync(path.join(runsDir(proj), 'quick-demo', 'verification.log')));

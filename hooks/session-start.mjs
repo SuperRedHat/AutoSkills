@@ -54,7 +54,8 @@ const ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 // A kit_repo that may be printed: no quote, backtick or dollar sign, no control or format character and no line or
 // paragraph separator (Unicode Cc, Cf, Zl, Zp: nothing that breaks the line or reorders it), and no longer than a
 // path gets. With the files that must be there, the config cannot put free text into the context.
-const KIT_PATH_RE = /^[^"'`$\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,260}$/u;
+// PowerShell also recognizes smart quotes as string delimiters.
+const KIT_PATH_RE = /^[^"'`$\u2018-\u201e\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,260}$/u;
 const KIT_ENTRY = ['scripts', 'autoskills.mjs'];
 // The entry and the files of the two commands the line names: a checkout from before them gets no line.
 const KIT_FILES = [KIT_ENTRY, ['scripts', 'lib', 'ledger', 'cli.mjs'], ['scripts', 'lib', 'verify', 'cli.mjs']];
@@ -71,6 +72,8 @@ export function kitCommandOf(config, exists = isFile) {
   try {
     const repo = config?.kit_repo;
     if (typeof repo !== 'string' || !KIT_PATH_RE.test(repo) || !path.isAbsolute(repo)) return null;
+    // path.join would otherwise check a different path from the one shown in the hint.
+    if (repo.split(/[\\/]/).includes('..')) return null;
     if (!KIT_FILES.every((file) => exists(path.join(repo, ...file)))) return null;
     return `node "${repo.replace(/[\\/]+$/, '')}/${KIT_ENTRY.join('/')}"`;
   } catch {
@@ -130,6 +133,7 @@ export const SELFTEST = [
 export const KIT_SELFTEST = [
   [{ kit_repo: '/opt/kit' }, true, 'node "/opt/kit/scripts/autoskills.mjs"'],
   [{ kit_repo: '/opt/my kit/' }, true, 'node "/opt/my kit/scripts/autoskills.mjs"'],
+    [{ kit_repo: '/opt/kit/unrelated words/..' }, true, null],
   [{ kit_repo: '/opt/kit' }, false, null],
   [{ kit_repo: 'kit' }, true, null],
   [{ kit_repo: '/opt/"kit' }, true, null],
