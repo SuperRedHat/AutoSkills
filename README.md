@@ -43,7 +43,7 @@ node scripts/install.mjs --dry-run
 - [共用契约](#共用契约)
 - [7 个技能](#7-个技能)
 - [Codex 如何执行任务](#codex-如何执行任务)
-- [三条命令](#三条命令)
+- [仓库命令](#仓库命令)
 - [护栏](#护栏)
 - [两个平台的设置](#两个平台的设置)
 - [部署和检查](#部署和检查)
@@ -71,7 +71,7 @@ node scripts/install.mjs --dry-run
 3. **做**：说“把剩下的做完”。project-next 按顺序取任务、实现、验证、提交、记录，一直做到停点，不用每个任务说一次“继续”。
 4. **验收**：到了要你看的地方它会停下，列出等你验收的任务。你点名回一句，比如“T3.1–T3.5 通过，T3.3 按钮错位”。
 5. **断了接着做**：新开会话说“继续”。
-6. 在 Claude Code 里说“起长跑”，或在普通终端用 [`run` 和 `accept`](#三条命令) 执行任务、生成验收包。Codex 用户可复用规划时生成的 `/goal`。
+6. 在 Claude Code 里说“起长跑”，或在普通终端用 [`run` 和 `accept`](#仓库命令) 执行任务、生成验收包。Codex 用户可复用规划时生成的 `/goal`。
 7. 在 Claude Code 的交互会话里请求推送或发布，在确认窗核对地址和目标后点同意。Codex 用户请看[怎么推送和发布](#怎么推送和发布)。
 
 想随时看进度，说“进度”（只读，不改任何东西）。
@@ -140,15 +140,25 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 
 ---
 
-## 三条命令
+<a id="三条命令"></a>
 
-在**普通的 PowerShell 窗口**里敲，不在 Claude Code 或 Codex 的会话里敲。它们是仓库里的脚本，不部署到用户级；目前只支持 Claude Code。长跑还有一种起法：在 Claude Code 会话里跟主控说一句“起长跑”，它替你在新窗口里起（[docs/run.md](docs/run.md)“在会话里说一句来起”一节）。
+## 仓库命令
+
+从 AutoSkills 仓库根目录运行以下命令，脚本保留在仓库里。`run`、`stop`、`accept` 用普通 PowerShell 窗口，长跑驱动仅支持 Claude Code。也可以在 Claude Code 里说“起长跑”，让主控在新窗口里启动驱动。
+
+`ledger`、`verify` 可以直接在会话里用。重新部署后，Claude Code 的 SessionStart 提示会在找到脚本时给出“套件命令”和绝对路径。在其他项目里用这条路径替换下面的 `node scripts/autoskills.mjs`。没有这行提示时，技能仍能用原来的工具查账、逐条验证。
 
 | 命令 | 作用 | 说明 |
 |---|---|---|
 | `node scripts/autoskills.mjs run <项目目录>` | 长跑驱动：每个任务开一个全新的无头会话去做，会话结束后在提交好的代码上把任务的验证命令再跑一遍，到停点就停，留一份报告 | [docs/run.md](docs/run.md) |
 | `node scripts/autoskills.mjs stop <项目目录>` | 让正在跑的驱动做完手上的任务后停 | 同上 |
 | `node scripts/autoskills.mjs accept <项目目录>` | 验收包：把等你验收的任务排成一页 HTML，不起会话，不花 token | [docs/accept.md](docs/accept.md) |
+| `node scripts/autoskills.mjs ledger <主检出> brief` | 只读查进度、下一项和估时。也可用 `index` 选任务，或用 `range <首>..<尾>` 核对区间 | [查账与验证](docs/run.md#查账与验证) |
+| `node scripts/autoskills.mjs verify <主检出> --task <id>` | 依次运行任务的验证命令，首个失败后停止，打印命令、退出码和日志位置。用 `--checkout <目录>` 指定实际工作树 | 同上 |
+
+**查账。** `index` 默认 `--open`，可改用 `--range <首>..<尾>` 或 `--ids <a,b>`。`index` 和 `brief` 仅在项目允许待验收任务放行下游时加 `--awaiting-pass`，阶段关卡始终阻挡。三个视图都支持 `--json`。退出码 0 表示成功，1 表示账本、任务或区间读取失败，2 表示用法错误。
+
+**验证。** 临时检查用 `--name <简名> --cmd "命令"` 代替 `--task <id>`，可重复传入 `--cmd`。可指定 `--shell powershell` 或 `--shell bash`、单条超时 `--timeout-min <分钟>` 和本次名称 `--label <新名称>`。复核时去掉 `--label`，加 `--check`，只核对最新证据。退出码 0 表示全部通过或证据仍有效，1 表示验证失败、无可用命令、账本不可读或证据缺失、过期，2 表示用法错误，3 表示守卫或部署检查拦下了整批命令。两条命令都支持 `--help`。
 
 - 驱动和验收包都**只读账本**。任务状态仍由会话里的技能改；验收仍要你本人在会话里点名任务说通过或驳回。
 - 驱动跑着的时候，不要在同一个项目里另开会话记账：账本没有锁，两边同时写会丢更新。直接执行、恢复和处理验收的入口都会检查运行锁。驱动自己启动的会话按无人值守规则执行。
@@ -167,7 +177,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
   4. 在本仓库拦带 `-x` 或 `-X` 的 git clean（保护 `_private/` 里的运行区和部署备份）。
 
   **守卫运行时报错。** 守卫会把原因写入 stderr。Claude 上退出 2，按 `onFailure: "block"` 拦下这次调用；Codex 上输出拒绝 JSON（理由写明守卫出错和原因）并退出 0，Codex 照 JSON 拦下。Codex 上不靠退出 2，是因为 Windows PowerShell 5.1 的 `-Command` 会把退出 2 改成 1，而 Codex 只在退出 2 时拦。守卫自身报错和运行时无法启动有不同后果，见[残余风险](#残余风险)。恢复方法见 [docs/deploy.md](docs/deploy.md#钩子运行时缺失时怎么恢复)。每次运行写一行心跳（只记时间、平台、事件和决定），检查脚本据此确认钩子真的跑过。
-- **SessionStart 钩子** `hooks/session-start.mjs`（只在 Claude 注册）：startup、resume、compact 时注入几行提示和会话 id。
+- **SessionStart 钩子** `hooks/session-start.mjs`（只在 Claude 注册）：startup、resume、compact 时注入几行提示和会话 id。配置里的套件路径有效时会附上 `ledger` 和 `verify` 的调用入口。
 - **Claude 的 deny 规则**：设置片段（`config/claude/settings.fragment.json`）里一条也没有；只读目录的 Edit、客户数据目录的 Read 由部署脚本按本地配置生成。推送和发布没有 deny 规则：deny 规则先于守卫的询问，留着就弹不了确认窗，这些命令由守卫管。对外发送类的 MCP 工具（Gmail 发信、回复、转发，Drive 共享，日历建事件、改事件、回复邀请）2026-11-23 起也没有 deny 规则，代理可以直接用。部署时会把以前写进去的那 107 条去掉（git push 10 条，gh 的写操作和 npm publish 90 条，对外发送 7 条），预演的理由里逐条列出。你自己另加的规则不动；只是你要是自己再写回这 107 条里的某一条，下次部署还会把它去掉。
 - **Codex 的规则**（`config/codex/rules/autoskills.rules`）：`prefix_rule` 拦简单形式的 git push、gh 写操作、npm publish。规则只匹配简单命令，**只当提醒**，由钩子和 pushurl 兜底。
 - **pushurl**：部署时给项目根目录下所有有远端的仓库设 `pushurl = no_push`（`scripts/set-pushurl.mjs`，先记原值，可恢复），登记的只读目录跳过。
@@ -198,7 +208,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 | `scripts/check-kit.mjs` | 只读健康检查，输出 PASS、WARN、FAIL 表；`--report-only` 正常生成报告时即使有 FAIL 也退出 0，参数或配置错误仍可能退出 2 |
 | `scripts/set-pushurl.mjs` | 给仓库设 `pushurl = no_push`，或按日志恢复；deploy-kit 部署时调用它 |
 | `scripts/lint-kit.mjs` | 套件文本的检查：隐私、工具名、技能格式、旧内容、契约、源码 |
-| `scripts/autoskills.mjs` | 会话外面跑的三条命令：`run`、`stop`、`accept`（见[三条命令](#三条命令)）；不部署 |
+| `scripts/autoskills.mjs` | [仓库命令](#仓库命令)的入口，提供 `run`、`stop`、`accept`、`ledger`、`verify`，不部署到用户级 |
 
 重开客户端后，先在各自会话里调用一次工具，让钩子写入心跳，再从仓库根目录运行检查。
 
@@ -256,7 +266,7 @@ git push (git remote get-url origin) <分支>
 如实写明，不承诺隔离（详见 ADR-006 §4；长跑驱动和验收包带来的见 ADR-009 §4）：
 
 - **长跑时没有人看着**：无头会话在自动模式下跑，守卫钩子和拒绝规则照常生效（推送和发布在这些会话里直接被拒，不弹窗），但原生 Windows 上没有沙箱。对外发送在这些会话里不拦，契约要求只发你说过要发的。头几次跑完请看报告。
-- **驱动跑着的时候，同一个项目里别的会话不能记账**：账本没有锁，只靠技能里的一句话和验收包页首的提示。
+- **驱动运行时，同一项目只由驱动启动的会话记账。** 执行、恢复和验收入口会检查驱动的运行锁。账本本身没有写锁，其他会话请只读查进度。
 - **驱动的几条路只在替身测试里走过**：复验没过以后的返工、接着做断在半路的任务、额度用完以后的等待、会话挂死。
 
 - **同一账户下，护栏只防误操作**：代理有意绕过时拦不住。要强隔离只能用单独的账户、WSL2 或沙箱，本轮不做。
@@ -289,12 +299,12 @@ git push (git remote get-url origin) <分支>
 | `config/codex/` | Codex 的 `config.fragment.toml`、`hooks.json`、`rules/autoskills.rules` |
 | `config/kit-local.example.json` | 本地配置的字段说明（真实值在不进 git 的 `_private/kit-local.json`） |
 | `hooks/` | 守卫 `guard.mjs`、`session-start.mjs` 和 `hook-config.example.json` |
-| `scripts/` | 一条命令的安装器 `install.mjs`，部署、检查、pushurl、lint、bootstrap 脚本，第 0 步恢复工具的副本 `restore.mjs`（部署出错和回滚时用），三条命令的入口 `autoskills.mjs`；`scripts/lib/` 是共用的目标映射、TOML 定向改写、只读账本读取（`ledger-read.mjs`）、命令在项目里放文件的位置（`run-paths.mjs`），以及长跑驱动（`run/`）和验收包（`accept/`） |
+| `scripts/` | 一条命令的安装器 `install.mjs`，部署、检查、pushurl、lint、bootstrap 脚本，第 0 步恢复工具的副本 `restore.mjs`（部署出错和回滚时用），仓库命令的入口 `autoskills.mjs`；`scripts/lib/` 是共用的目标映射、TOML 定向改写、只读账本读取（`ledger-read.mjs`）、命令在项目里放文件的位置（`run-paths.mjs`），以及长跑驱动（`run/`）和验收包（`accept/`） |
 | `tests/kit/` | 套件测试（node:test，夹具全部合成） |
 | `mcp/project-manager/` | 账本 MCP 服务端，版本独立于套件，仍为 1.5.1；工具清单见 [它的 README](mcp/project-manager/README.md)，版本记录见 [CHANGELOG](mcp/project-manager/CHANGELOG.md) |
 | `mcp-manifest.json` | MCP 注册的单一真源，bootstrap 读它 |
 | `docs/deploy.md` | 部署、冒烟、回滚和恢复 |
-| `docs/run.md`、`docs/accept.md`、`docs/manual-parallel.md` | 长跑驱动、验收包、手动并行的用法 |
+| `docs/run.md`、`docs/accept.md`、`docs/manual-parallel.md` | 长跑驱动、查账、验证、验收包、手动并行的用法 |
 | `docs/finish-trial.md` | 长跑驱动在测试仓库上的一次真实试跑：每个任务的 token 和用时，和 2026-11-01 的数的对比 |
 | `docs/windows/finish/` | 收尾这一批用三个手动窗口做时的约定、三份窗口说明、探查记录和实测结果，可以当手动并行的例子看 |
 | `docs/adr-006-*.md` | 第 1 批的设计决定、不做的事和残余风险 |
@@ -309,7 +319,7 @@ git push (git remote get-url origin) <分支>
 | 想知道 | 看哪 |
 |---|---|
 | 怎么装、怎么回滚、钩子坏了怎么恢复 | [INSTALL.md](INSTALL.md)（让代理装）、[docs/deploy.md](docs/deploy.md)、[docs/bootstrap.md](docs/bootstrap.md) |
-| 长跑驱动怎么起、怎么停、报告怎么看 | [docs/run.md](docs/run.md) |
+| 怎么查账、验证任务、启停长跑和读报告 | [docs/run.md](docs/run.md) |
 | 验收包长什么样 | [docs/accept.md](docs/accept.md) |
 | 几个窗口同时做 | [docs/manual-parallel.md](docs/manual-parallel.md)，例子在 [docs/windows/finish/](docs/windows/finish/README.md) |
 | 推送的确认窗量过什么、哪些没人看过 | [docs/push-consent-probe.md](docs/push-consent-probe.md) |

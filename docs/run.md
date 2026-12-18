@@ -35,7 +35,7 @@ node <仓库>\scripts\autoskills.mjs run <项目目录> --max-tasks 2 --model cl
 主控照 project-next 技能目录里的 `long-run.md` 做：
 
 1. 把自己手上的活提交、记账，确认工作目录干净、有能做的任务、没有另一个驱动在跑。
-2. 找到驱动脚本。套件仓库的位置记在 SessionStart 钩子旁边的 `hook-config.json` 里，是部署时写的。
+2. 找到驱动脚本。部署时会把套件仓库的位置写进 SessionStart 钩子旁的 `hook-config.json`。提示里的“套件命令”也指向这个脚本，供会话[查账与验证](#查账与验证)。
 3. 只按你说的加选项：时间变成 `--until`，个数变成 `--max-tasks`，模型和档位你说了才加。
 4. 在账本里记一条，然后开一个新的 PowerShell 窗口跑驱动。窗口留着，能看到驱动每做完一个任务打印的那几行。
 5. 核对驱动的锁，告诉你运行名、报告在哪、怎么停，然后结束回合。
@@ -50,8 +50,8 @@ node <仓库>\scripts\autoskills.mjs run <项目目录> --max-tasks 2 --model cl
 
 - 只在 Claude Code 上有。
 - 驱动跑在自己的窗口里，不靠起它的会话活着。不要直接关那个窗口：那等于强行结束驱动，改了一半的东西留在工作目录里；手上那个会话在它自己的控制台里，可能还会接着跑一阵，这一点没有测过。要停就按 Ctrl+C，或者用 `stop`。驱动停下以后那个窗口还开着（起它时特意留的），这时可以关。
-- 查锁的只有 project-resume、project-feedback 和起驱动的那个会话。驱动跑着的时候直接说“做下一个任务”，没有东西拦着，不要这样做；对起驱动的那个会话也一样，它的上下文被压缩以后可能不记得自己起过驱动。想接着做就说“继续”。
-- 查锁看三样：锁里的进程活着、是 node、启动得不比锁里记的开始时间晚。三处（project-resume、project-feedback、起驱动的会话）用的是同一段核对。读不清楚的时候当成驱动在跑。
+- 直接执行、恢复和处理验收时，project-next、project-resume、project-feedback 都会先查驱动的运行锁。账本本身没有写锁。驱动运行时，其他会话可以查进度，请勿并发记账。
+- 核对锁时要确认进程还活着、是 node、启动时间不晚于锁里记的开始时间。读不清楚的时候当成驱动在跑。
 - 驱动被强行结束会留下锁。上面那样查不会把它当成还在跑，会话照常对账、记账，但不会自己删它。下次起驱动时，锁里的进程要是已经不在了，驱动会自己接手；那个进程号要是被别的进程用上了，驱动只看号还在不在，会当成另一个驱动在跑，拒绝起，并提示你删锁。这时主控会告诉你，你说删它才删；删之前它会再核对一次，核对出驱动还活着或者读不清楚就不删。验收包和 `stop` 命令也只看进程号：留着这样一把旧锁的时候，验收包页首会写有长跑在跑，`stop` 会说已经请它停下，其实没有驱动。主控说有旧锁的时候，跟它说一声删掉就行。
 - 核对锁的那段 PowerShell 只在 Windows PowerShell 5.1 上验过，没有在 PowerShell 7 上验过。
 - 项目契约不许会话在项目里起 claude 子进程的，主控不会起。AutoSkills 这个仓库自己就是这样：它只许在 `_private/eval` 的测试仓库里起。
@@ -162,3 +162,53 @@ node <仓库>\scripts\autoskills.mjs run <项目目录> --max-tasks 2 --model cl
 - 每个任务新开会话，固定开销（技能、契约、账本工具的说明）每次都要付一遍。小任务上比一个长会话贵：7 个小任务的测试仓库上，按命令行报的美元算多 50%（`docs/finish-trial.md`“按美元算”一节）。任务大、一批任务多的时候估计会反过来，没有量过。任务都很小时可以用 `--tasks-per-session` 让一个会话连做几个。
 - 返工那条路（会话按提示新建返工任务）只在替身测试里走过，真实会话里还没碰到过复验没过。接着做停在“已自动验证”的任务（提示词让会话照 project-resume 的做法接）也一样，只在替身测试里走过。
 - 一个会话做多个任务（`--tasks-per-session` 大于 1）时，会话的 token 和用时记在它点名的第一个任务上。
+
+## 查账与验证
+
+`ledger` 和 `verify` 都可以在会话里单独运行，无需启动长跑。两条命令都不写账本。重新部署后，Claude Code 的 SessionStart 提示会在套件路径有效时列出“套件命令”。提示里没有这一行时，仍可用账本工具读任务、在实际工作目录逐条验证。
+
+下面用 PowerShell 举例。把带尖括号的路径和示例编号 T1、T3、T5 换成实际值。`$project` 始终指向存放账本的主检出。脚本留在 AutoSkills 仓库里。
+
+```powershell
+$kit = "<AutoSkills 仓库>\scripts\autoskills.mjs"
+$project = "<项目主检出>"
+node "$kit" ledger "$project" brief
+node "$kit" ledger "$project" index --range "T1..T5"
+node "$kit" ledger "$project" range "T1..T5" --json
+```
+
+### 只读查账
+
+| 视图 | 何时用 |
+|---|---|
+| `brief` | 看各状态计数、进行中、受阻、等待和待验收的任务（每类最多 5 个）、下一项和估时 |
+| `index` | 看候选任务、直接依赖、替代链和就绪顺序。默认 `--open` 排除已完成、已取消和已被替代的任务。也可改用 `--ids T1,T3` 或 `--range T1..T5` |
+| `range T1..T5` | 只看编号、状态和是否为阶段关卡。和 `index --range` 一样，按账本顺序取首尾之间的全部任务，含两端 |
+
+三个视图都支持 `--json`。仅当项目契约允许待验收任务放行下游时，给 `brief` 或 `index` 加 `--awaiting-pass`。阶段关卡始终阻挡下游。退出码 0 表示读取成功，1 表示账本不可读、任务不存在、区间有歧义或首尾顺序颠倒，2 表示区间格式等用法错误。
+
+### 批量验证
+
+```powershell
+# 在工作树里跑账本中 T1 的验证，提交后核对证据
+$work = "<实际工作的检出>"
+node "$kit" verify "$project" --task T1 --checkout "$work" --shell bash
+node "$kit" verify "$project" --task T1 --checkout "$work" --shell bash --check
+
+# 在主检出跑两条临时检查
+node "$kit" verify "$project" --name quick --cmd "git diff --check" --cmd "git diff --cached --check"
+```
+
+- `--task <id>` 读取任务的 `verification_commands`。临时检查用 `--name <简名>` 和一个或多个 `--cmd "命令"`。每条命令在独立进程中按顺序执行，首条失败后，余下的标为未运行。
+- `--checkout` 默认是主检出。`--shell` 可选 `powershell` 或 `bash`（Git Bash），默认读项目 `.autoskills/run.json` 的 `verify_shell`，未配置时用 PowerShell。日志记录的是 shell 的退出码，PowerShell 会把失败的原生命令报告为 1。`--timeout-min` 是每条命令的超时分钟数，默认 30，与长跑驱动的 `--verify-timeout-min` 分开设置。
+- 每条命令的退出码和日志位置会打印出来。索引在 `<主检出>/.autoskills/runs/<任务或简名>/verification.log`，同级的每次运行目录里有 `record.json`、`1.log` 等。目录名默认用时间戳，也可用 `--label <新名称>` 指定，不能重复或使用保留名 `verification.log`。`--name` 和 `--label` 最长 64 个字符，首位用英文字母或数字，其余可再用点、下划线和短横线。
+- `--check` 不运行命令，也不接受 `--label`。它核对同一检出下最近一次验证是否通过、命令是否相同、文件内容是否与验证开始时一致。用 `--name` 复核临时检查时，请重复提供原来的 `--cmd`，省略会跳过命令清单的比对。只提交已验证的内容仍然有效。Git 忽略的文件和 shell 的选择不在比较范围内，依赖、构建产物、本地设置或执行环境变了要重新验证。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 全部通过，或 `--check` 确认证据仍然有效 |
+| 1 | 命令失败、超时、无法启动、没有可执行命令、账本不可读，或证据缺失、过期 |
+| 2 | 用法错误 |
+| 3 | 守卫或部署检查拦截，整批都没执行 |
+
+批量运行时，会话无法逐条请求许可。请先核对命令和执行目录。遇到退出码 3，需确认的命令交给会话原有工具，禁止的操作停止，真实部署由负责人执行。用 `node "$kit" help ledger` 或 `node "$kit" help verify` 查看完整帮助。
