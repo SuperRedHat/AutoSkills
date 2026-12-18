@@ -1,6 +1,5 @@
-// Tests for scripts/bootstrap.ps1 and scripts/bootstrap.sh (node:test, zero dependencies). Every run is a
-// dry-run with --local-config pointed at synthetic files in an OS temp dir, so the scripts stop at the deploy
-// prerequisites check: nothing is built or registered and deploy-kit never reads the user directory.
+// Tests for scripts/bootstrap.ps1 and scripts/bootstrap.sh (node:test, zero dependencies). Use dry runs
+// or isolated copies with stub CLIs. No build, registration or deploy uses a real user directory.
 // bootstrap.ps1 runs under Windows PowerShell (5.1) on Windows; bootstrap.sh under bash (Git Bash on Windows,
 // found next to git; never the WSL launcher). A shell that is not there skips its tests.
 import { test, describe, after } from 'node:test';
@@ -52,8 +51,71 @@ const SHELLS = [
   })(),
 ];
 
+// Exercise the real control flow, including the native exit status and stderr handling on PS 5.1.
+// A missing local config stops the copy at step 4, before deploy-kit can run.
+function registrationFixture(ps) {
+  const dir = tempDir();
+  const bin = path.join(dir, 'bin');
+  const script = ps ? 'bootstrap.ps1' : 'bootstrap.sh';
+  const file = path.join(dir, 'scripts', script);
+  const dist = path.join(dir, 'mcp', 'project-manager', 'dist');
+  for (const d of [bin, path.dirname(file), dist]) fs.mkdirSync(d, { recursive: true });
+  fs.copyFileSync(path.join(REPO, 'scripts', script), file);
+  fs.copyFileSync(path.join(REPO, 'mcp-manifest.json'), path.join(dir, 'mcp-manifest.json'));
+  fs.writeFileSync(path.join(dist, 'index.js'), '');
+  const bash = findBash();
+  const paths = [bin, path.dirname(process.execPath)];
+  if (!ps) paths.push(...(WIN ? [path.dirname(bash), path.resolve(bash, '../../usr/bin')] : ['/bin', '/usr/bin']));
+  for (const name of ['npm', 'codex', 'claude']) {
+    const stub = ps ? [
+      '@echo off', `echo stub ${name} %*`, 'if "%2"=="remove" echo %* > %~n0-removed.txt',
+      'if not "%2"=="get" exit /b 0',
+      'if not "%4"=="" exit /b 9', 'echo diagnostic 1>&2',
+      `if "%FAIL_GET%"=="${name}" exit /b 7`, 'exit /b 0',
+    ].join('\r\n') : [
+      '#!/bin/bash', `echo "stub ${name} $*"`, `if [[ "$2" == remove ]]; then echo "$*" > ${name}-removed.txt; fi`,
+      '[[ "$2" == get ]] || exit 0',
+      '[[ $# -eq 3 ]] || exit 9', 'echo diagnostic >&2',
+      `[[ "$FAIL_GET" != ${name} ]] || exit 7`, 'exit 0',
+    ].join('\n');
+    fs.writeFileSync(path.join(bin, name + (ps ? '.cmd' : '')), stub, { mode: 0o755 });
+  }
+  // Keep shell startup files and exported functions from shadowing the stub executables.
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => !/^(?:PATH$|BASH_ENV$|BASH_FUNC_)/i.test(key)));
+  Object.assign(env, { PATH: paths.join(path.delimiter), HOME: dir, USERPROFILE: dir });
+  const run = (fail = '', dry = false) => spawnSync(ps ? path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe') : bash,
+    ps ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file, ...(dry ? ['-DryRun'] : [])]
+      : [slash(file), ...(dry ? ['--dry-run'] : [])],
+    { cwd: dir, env: { ...env, FAIL_GET: fail }, encoding: 'utf8', windowsHide: true });
+  return { run, removed: path.join(dir, 'claude-removed.txt') };
+}
+
 for (const sh of SHELLS) {
   describe(sh.name, { skip: sh.skip }, () => {
+    test('only writes use Claude user scope, get accepts warnings but fails closed on either CLI error', () => {
+      const { run, removed } = registrationFixture(sh.name.includes('ps1'));
+      const plan = run('', true);
+      assert.equal(plan.status, 3, plan.stdout + plan.stderr);
+      assert.match(plan.stdout, /^\[dry-run\] claude mcp get project-manager$/m);
+      assert.doesNotMatch(plan.stdout, /stub /);
+      assert.equal(fs.existsSync(removed), false);
+      const ok = run();
+      assert.equal(ok.status, 3, ok.stdout + ok.stderr);
+      assert.equal(fs.readFileSync(removed, 'utf8').trim(), 'mcp remove project-manager -s user');
+      assert.match(ok.stdout, /stub claude mcp add project-manager -s user -- node /);
+      assert.match(ok.stdout, /^stub claude mcp get project-manager$/m);
+      assert.match(ok.stdout, /^stub codex mcp get project-manager$/m);
+      assert.match(ok.stdout + ok.stderr, /diagnostic/);
+      assert.match(ok.stdout, /Step 4\/4/);
+      for (const cli of ['claude', 'codex']) {
+        const bad = run(cli);
+        assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+        assert.match(bad.stdout + bad.stderr, new RegExp(cli + ' mcp get failed'));
+        assert.doesNotMatch(bad.stdout, /Step 4\/4/);
+      }
+    });
+
     test('reads mcp-manifest.json and only prints the build and the registration', () => {
       const r = sh.run(path.join(tempDir(), 'missing', 'kit-local.json'));
       assert.match(r.stdout, /resolved command: node \S*mcp[\\/]project-manager[\\/]dist[\\/]index\.js/);
