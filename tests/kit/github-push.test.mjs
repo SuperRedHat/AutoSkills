@@ -150,7 +150,20 @@ test('push failure or uncertain remote result is reported once, never retried', 
 test('direct push protection remains in place and the dedicated entry cannot be used as a retry', () => {
   const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
   assert.match(read('config/codex/rules/autoskills.rules'), /\["git", "push"\],\s+decision = "forbidden"/);
-  assert.match(read('skills/project-next/SKILL.md'), /不在直接命令已被拒后改用此入口/);
+  // Since AS3-406 the push steps are on their own page of the skill; the skill names the page and when to read it.
+  assert.match(read('skills/project-next/codex-push.md'), /不在直接命令已被拒后改用此入口/);
+  assert.match(read('skills/project-next/SKILL.md'), /^## Codex 推送\r?\n仅本人明确要求推送、本人在场、Windows 本地交互式 Codex 根线程时，读同目录的 `codex-push\.md` 并照它做。其他情况不读。$/m);
+});
+
+test('the page with the push steps is deployed next to the skill on both platforms', () => {
+  const home = path.join(KIT_REPO, 'tests', 'kit', 'fixtures', 'deploy', 'home');
+  const entries = desiredFiles({ home, runtime: path.join(home, 'runtime'), projectsRoot: path.dirname(home) });
+  for (const base of [path.join(home, '.agents', 'skills'), path.join(home, '.claude', 'skills')]) {
+    const files = entries.filter(entry => entry.path === path.join(base, 'project-next', 'codex-push.md'));
+    assert.equal(files.length, 1, base);
+    assert.equal(files[0].group, 'skills');
+    assert.deepEqual(files[0].content, readFileSync(new URL('../../skills/project-next/codex-push.md', import.meta.url)));
+  }
 });
 
 test('the normal skill manifest includes the exact script at the documented Codex path', () => {

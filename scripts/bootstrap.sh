@@ -161,19 +161,20 @@ fi
 # --- Step 3: verify ---
 echo
 echo "--- Step 3/4: verify MCP visible to codex and claude ---"
-if [[ $DRY_RUN -eq 1 ]]; then
-  [[ $HAS_CODEX -eq 1 ]] && echo "[dry-run] codex mcp get project-manager"
-  [[ $HAS_CLAUDE -eq 1 ]] && echo "[dry-run] claude mcp get project-manager -s user"
-else
-  if [[ $HAS_CODEX -eq 1 ]]; then
-    echo "[verify]  codex mcp get project-manager:"
-    codex mcp get project-manager 2>&1 | sed 's/^/    /'
+verify_mcp_registration() {
+  local cli="$1"
+  if [[ $DRY_RUN -eq 1 ]]; then
+    echo "[dry-run] $cli mcp get project-manager"
+    return
   fi
-  if [[ $HAS_CLAUDE -eq 1 ]]; then
-    echo "[verify]  claude mcp get project-manager -s user:"
-    claude mcp get project-manager -s user 2>&1 | sed 's/^/    /'
-  fi
-fi
+  echo "[verify]  $cli mcp get project-manager:"
+  "$cli" mcp get project-manager || {
+    echo "$cli mcp get failed (exit $?)" >&2
+    exit 1
+  }
+}
+if [[ $HAS_CODEX -eq 1 ]]; then verify_mcp_registration codex; fi
+if [[ $HAS_CLAUDE -eq 1 ]]; then verify_mcp_registration claude; fi
 
 # --- Step 4: deploy prerequisites, then the deploy-kit plan ---
 echo

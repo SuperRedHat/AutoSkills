@@ -6,6 +6,10 @@
 //   node scripts/autoskills.mjs stop <project dir>              ask a running driver to end after the task in hand
 //   node scripts/autoskills.mjs accept <project dir> [options]  the acceptance sheet: the tasks waiting for the owner,
 //                                                               as one page
+//   node scripts/autoskills.mjs ledger <project dir> <view>     read-only views of the ledger, short enough to read in
+//                                                               a session: index, range, brief
+//   node scripts/autoskills.mjs verify <project dir> --task <id> run the task's verification commands in one call and
+//                                                               keep the evidence: command, exit code, log
 //   node scripts/autoskills.mjs help [command]
 //
 // Exit codes: 0 done, 1 the command failed, 2 usage error.
@@ -20,6 +24,8 @@ export const COMMANDS = Object.freeze({
   run: { module: 'lib/run/cli.mjs', fn: 'runCommand', summary: 'the long-run driver: a fresh headless session a task' },
   stop: { module: 'lib/run/cli.mjs', fn: 'stopCommand', summary: 'ask a running driver to end after the task in hand' },
   accept: { module: 'lib/accept/cli.mjs', fn: 'acceptCommand', summary: 'the acceptance sheet: tasks waiting for the owner, as one page' },
+  ledger: { module: 'lib/ledger/cli.mjs', fn: 'ledgerCommand', summary: 'read-only views of the ledger: index, range, brief' },
+  verify: { module: 'lib/verify/cli.mjs', fn: 'verifyCommand', summary: "run a task's verification commands in one call and keep the evidence" },
 });
 
 export function usage() {

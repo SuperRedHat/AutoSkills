@@ -8,7 +8,7 @@ description: 说"继续""继续项目""接着上次的做""resume"或需恢复�
 恢复只是循环的入口：对完账就进入 project-next 的同一个循环，不停在摘要上。循环、停点和证据规则以自主契约为准。
 
 ## 1. 核对项目
-- Codex 先核对用户最新指令、暂停状态、范围和截止时间。上下文压缩摘要只用于定位。切换账本或写入前，按 project-next 目录的 `codex-batch.md` 等原调用结束。无法确认旧调用是否仍会写入时停止写入，不能重发或切换项目。结束后刷新受影响的账本和 Git 状态。
+- 先核对用户最新指令、暂停状态、范围和截止时间。上下文压缩摘要只用于定位。切换账本或写入前等原调用结束：Claude 核对后台命令和还在跑的子代理，Codex 按 project-next 目录的 `codex-batch.md`。无法确认旧调用是否仍会写入时停止写入，不能重发或切换项目。结束后刷新受影响的账本和 Git 状态。
 - 本会话已核对同一主检出就复用；首次或项目切换时用主检出绝对路径调 `set_project_dir`，再用 `get_server_info` 核对 state_files。没有账本时，1.5.1 会返回"run /project-init""Run /project-design first"这类提示：这些已过时，一律改用 project-plan。 <!-- lint-kit: allow-legacy 原样引用 1.5.1 返回的过时提示，紧接着说明改用 project-plan -->
 - 核对仓库、分支、worktree 和本轮目标；复用已加载的项目契约，缺失或变更时补读根目录 AGENTS.md。用户给了范围、预算或截止时间，一并记下。
 

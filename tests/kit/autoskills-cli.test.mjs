@@ -43,7 +43,7 @@ describe('the entry', () => {
       assert.equal(r.status, 0, flag);
       for (const name of [...Object.keys(COMMANDS), 'help']) assert.match(r.stdout, new RegExp(`^  ${name}\\s`, 'm'), `${flag}: ${name}`);
     }
-    assert.deepEqual(Object.keys(COMMANDS), ['run', 'stop', 'accept']);
+    assert.deepEqual(Object.keys(COMMANDS), ['run', 'stop', 'accept', 'ledger', 'verify']);
   });
 
   test('no command and an unknown command are usage errors: exit 2, the usage on stderr', () => {

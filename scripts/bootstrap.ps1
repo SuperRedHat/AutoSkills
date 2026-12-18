@@ -218,19 +218,20 @@ if ($hasClaude) {
 # --- Step 3: verify ---
 Write-Output ""
 Write-Output "--- Step 3/4: verify MCP visible to codex and claude ---"
-if ($DryRun) {
-  if ($hasCodex) { Write-Output "[dry-run] codex mcp get project-manager" }
-  if ($hasClaude) { Write-Output "[dry-run] claude mcp get project-manager -s user" }
-} else {
-  if ($hasCodex) {
-    Write-Output "[verify]  codex mcp get project-manager:"
-    codex mcp get project-manager 2>&1 | ForEach-Object { "    $_" }
+function Test-McpRegistration {
+  param([string]$Cli)
+  # Claude accepts the user scope on add/remove only. Query the effective registration.
+  if ($DryRun) {
+    Write-Output "[dry-run] $Cli mcp get project-manager"
+    return
   }
-  if ($hasClaude) {
-    Write-Output "[verify]  claude mcp get project-manager -s user:"
-    claude mcp get project-manager -s user 2>&1 | ForEach-Object { "    $_" }
-  }
+  Write-Output "[verify]  $Cli mcp get project-manager:"
+  # In Windows PowerShell, redirecting stderr to stdout under Stop can turn a warning into a failure.
+  & $Cli mcp get project-manager
+  if ($LASTEXITCODE -ne 0) { throw "$Cli mcp get failed (exit $LASTEXITCODE)" }
 }
+if ($hasCodex) { Test-McpRegistration codex }
+if ($hasClaude) { Test-McpRegistration claude }
 
 # --- Step 4: deploy prerequisites, then the deploy-kit plan ---
 Write-Output ""
