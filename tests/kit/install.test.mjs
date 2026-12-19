@@ -1,4 +1,5 @@
-// Tests for scripts/install.mjs (node:test, zero dependencies). Nothing here touches the network or the real
+// Tests for scripts/install.mjs (node:test, zero dependencies). Nothing here leaves this machine (one download
+// test talks to a server on the loopback address; the others replace fetch) or touches the real
 // user directory: the command-line runs pass --skip-register (nothing is built or registered) and --home,
 // --runtime, --projects-root and --local-config pointing into an OS temp dir; the portable Node is either a
 // fake folder or a small zip made here and checked against its own hash through the exported function. Two
@@ -10,11 +11,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   PORTABLE_NODE, MIN_NODE_MAJOR, parseCli, preflight, ensurePortableNode, optionArgs, runtimeFor, runningAgentsNote,
-  renameWithRetry, UsageError, StepError,
+  renameWithRetry, downloadWithRetry, DOWNLOAD_RETRY_WAITS_MS, UsageError, StepError,
 } from '../../scripts/install.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -234,6 +236,137 @@ test('ensurePortableNode: a download with the wrong hash is deleted and nothing 
   assert.ok(fetched, 'the download was attempted');
   assert.equal(fs.existsSync(fetched), false, 'the bad download is deleted');
   assert.equal(fs.existsSync(runtime), false, 'a runtime area the failed fetch created is removed again');
+});
+
+/** A stand-in for fetch: each step is an Error to throw or a function that returns a Response; the last repeats. */
+function scriptedFetch(...steps) {
+  const f = async () => {
+    const step = steps[Math.min(f.calls++, steps.length - 1)];
+    if (step instanceof Error) throw step;
+    return step();
+  };
+  f.calls = 0;
+  return f;
+}
+/** What fetch throws when the server closes the connection half way (seen on a real install, AS3-394). */
+const dropped = () => Object.assign(new TypeError('terminated'), { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
+const whole = (text) => () => new Response(Buffer.from(text));
+const FAKE_URL = 'https://example.invalid/node.zip';
+
+test('downloadWithRetry: a dropped connection is tried again and the file arrives whole', async () => {
+  const dir = tempDir();
+  const dest = path.join(dir, 'node.zip');
+  const sleeps = [];
+  const lines = [];
+  const fetchImpl = scriptedFetch(dropped(), whole('payload'));
+  await downloadWithRetry(FAKE_URL, dest, { fetchImpl, sleep: async (ms) => { sleeps.push(ms); }, log: (line) => lines.push(line) });
+  assert.equal(fetchImpl.calls, 2);
+  assert.deepEqual(sleeps, [DOWNLOAD_RETRY_WAITS_MS[0]]);
+  assert.deepEqual(lines, [`install: download try 1/3 failed (UND_ERR_SOCKET: terminated); trying again in ${DOWNLOAD_RETRY_WAITS_MS[0] / 1000} s`]);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'payload');
+  assert.deepEqual(fs.readdirSync(dir), ['node.zip'], 'no .part file stays');
+});
+
+test('downloadWithRetry: a body that breaks half way is tried again and no partial file stays', async () => {
+  const dir = tempDir();
+  const dest = path.join(dir, 'node.zip');
+  const broken = () => new Response(new ReadableStream({
+    start(c) { c.enqueue(new Uint8Array([1, 2])); },
+    pull(c) { c.error(new TypeError('terminated')); },
+  }));
+  const fetchImpl = scriptedFetch(broken, whole('the whole file'));
+  await downloadWithRetry(FAKE_URL, dest, { fetchImpl, sleep: async () => {}, log: () => {} });
+  assert.equal(fetchImpl.calls, 2);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'the whole file');
+  assert.deepEqual(fs.readdirSync(dir), ['node.zip']);
+});
+
+test('downloadWithRetry: when every try fails it stops after three, says to run again first, and leaves nothing', async () => {
+  const dir = tempDir();
+  const dest = path.join(dir, 'node.zip');
+  const sleeps = [];
+  const fetchImpl = scriptedFetch(dropped());
+  await assert.rejects(
+    downloadWithRetry(FAKE_URL, dest, { fetchImpl, sleep: async (ms) => { sleeps.push(ms); }, log: () => {} }),
+    (e) => e instanceof StepError
+      && e.message.startsWith(`cannot download ${FAKE_URL} (UND_ERR_SOCKET: terminated), 3 tries; run this same command again first`)
+      && /--node-zip <the file>; the SHA-256 check still applies$/.test(e.message),
+  );
+  assert.equal(fetchImpl.calls, DOWNLOAD_RETRY_WAITS_MS.length + 1);
+  assert.deepEqual(sleeps, [...DOWNLOAD_RETRY_WAITS_MS]);
+  assert.deepEqual(fs.readdirSync(dir), [], 'neither the file nor a .part');
+});
+
+test('downloadWithRetry: a 5xx answer is tried again; a 4xx answer and a used-up time limit are not', async () => {
+  const dir = tempDir();
+  const dest = path.join(dir, 'node.zip');
+  const quiet = { sleep: async () => {}, log: () => {} };
+  const busy = scriptedFetch(() => new Response('busy', { status: 503, statusText: 'Service Unavailable' }), whole('ok'));
+  await downloadWithRetry(FAKE_URL, dest, { fetchImpl: busy, ...quiet });
+  assert.equal(busy.calls, 2);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'ok');
+  fs.rmSync(dest);
+
+  const gone = scriptedFetch(() => new Response(null, { status: 404, statusText: 'Not Found' }));
+  await assert.rejects(downloadWithRetry(FAKE_URL, dest, { fetchImpl: gone, ...quiet }),
+    (e) => e instanceof StepError && e.message.startsWith(`download failed: ${FAKE_URL} answered 404 Not Found; run this same command again first`));
+  assert.equal(gone.calls, 1, 'a 4xx answer is final');
+
+  // The stand-in waits for the real time-limit signal, as fetch does, then throws its reason. The signal's
+  // timer does not keep the event loop alive (a real fetch holds a socket open), so an interval does it here.
+  let slowCalls = 0;
+  const slow = async (url, { signal }) => {
+    slowCalls++;
+    const alive = setInterval(() => {}, 1000);
+    try {
+      await new Promise((resolve) => { signal.addEventListener('abort', resolve, { once: true }); });
+    } finally {
+      clearInterval(alive);
+    }
+    throw signal.reason;
+  };
+  await assert.rejects(downloadWithRetry(FAKE_URL, dest, { fetchImpl: slow, timeoutMs: 20, ...quiet }),
+    (e) => e instanceof StepError && /^cannot download .*TimeoutError/.test(e.message) && !/tries/.test(e.message));
+  assert.equal(slowCalls, 1, 'a try that used the whole time limit is not repeated');
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('downloadWithRetry: the real fetch survives a server that drops the first connection', async () => {
+  const dir = tempDir();
+  const dest = path.join(dir, 'node.zip');
+  let requests = 0;
+  const server = http.createServer((req, res) => {
+    requests++;
+    if (requests === 1) {
+      res.writeHead(200, { 'content-length': '1000' });
+      res.write('abc');
+      setTimeout(() => res.destroy(), 20);
+    } else {
+      res.end('the whole file');
+    }
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  const lines = [];
+  try {
+    await downloadWithRetry(`http://127.0.0.1:${server.address().port}/node.zip`, dest, { sleep: async () => {}, log: (line) => lines.push(line) });
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => { server.close(resolve); });
+  }
+  assert.equal(requests, 2);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^install: download try 1\/3 failed \(/);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'the whole file');
+  assert.deepEqual(fs.readdirSync(dir), ['node.zip']);
+});
+
+test('ensurePortableNode: a download that only works on the second try still goes through the hash check', async () => {
+  const runtime = path.join(tempDir(), 'rt');
+  const fetchImpl = scriptedFetch(dropped(), whole('not a node archive'));
+  const fetchFile = (url, dest) => downloadWithRetry(url, dest, { fetchImpl, sleep: async () => {}, log: () => {} });
+  await assert.rejects(ensurePortableNode({ runtime, fetchFile }), (e) => e instanceof StepError && /SHA-256 mismatch/.test(e.message));
+  assert.equal(fetchImpl.calls, 2, 'the second try delivered the file');
+  assert.equal(fs.existsSync(runtime), false, 'nothing was extracted and the runtime area is removed again');
 });
 
 test('ensurePortableNode: a zip with the expected hash is unpacked into place, from a file or a download', { skip: WIN && fs.existsSync(TAR) ? false : 'needs Windows tar.exe' }, async () => {
