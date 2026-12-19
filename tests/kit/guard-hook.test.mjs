@@ -273,6 +273,7 @@ describe('rule 1, Bash form', () => {
       'winpty npm publish',
       'eval "gh release create v9"',
       'cmd //c "gh pr create --fill"',
+      'winpty gh release create v9',
     ], PUSH);
   });
 
@@ -425,6 +426,7 @@ describe('rule 1, PowerShell form', () => {
       '&\u00a0git push',
       'git\u3000push',
       'git\u2028push',
+      'git\u2029push',
       'git\u0085push',
       'git\u2003push',
       'git\u202fpush\u205forigin',
@@ -465,6 +467,10 @@ describe('rule 1, PowerShell form', () => {
       'Select-String -Path docs\\*.md -Pattern "git push"',
       'git status # then git push, by the owner',
       '<# git push #> git status',
+      // After a no-break space, as after a space: a # starts a comment, --web is an option of its own, -X GET is a read.
+      'Write-Output a\u00a0#; git push',
+      'gh pr view\u00a0--web',
+      'gh api -X\u00a0GET repos/acme/demo',
       'gh pr view 12',
       'gh pr list',
       'gh release view v1.0.0',
@@ -503,6 +509,13 @@ describe('rule 1, Codex input', () => {
       'eval "git push"',
       'winpty git push',
       'git\u00a0push',
+      'cmd //c "gh pr create --fill"',
+      'eval "gh release create v9"',
+      'winpty gh release create v9',
+      'gh\u00a0release\u00a0create v9',
+      'winpty npm publish',
+      // A comment to PowerShell, a push to Bash: a string command is stopped when either reading finds one.
+      'Write-Output a\u00a0#; git push',
     ], 'deny');
     expectAll((c) => codexDecision(c), ['git status', 'gh pr view 12', 'gh api repos/acme/demo/pulls', "Write-Output 'git push'",
       'cmd //c "git status"', 'eval "$(ssh-agent -s)"', 'winpty python', 'git\u00a0status'], 'allow');
@@ -1220,6 +1233,8 @@ describe('hook contract (spawned guard)', () => {
       ['Bash: unterminated single quote', claudeInput('Bash', "git commit -m 'wip")],
       ['Bash: unterminated $(', claudeInput('Bash', 'echo $(git status')],
       ['Bash: eval of text with an open quote', claudeInput('Bash', 'eval "echo it\'s"')],
+      ['Bash: a push next to an eval of text with an open quote', claudeInput('Bash', 'git push; eval "echo it\'s"')],
+      ['Bash: cmd //c of text with an open bracket', claudeInput('Bash', 'cmd //c "echo (x"')],
       ['PowerShell: unterminated quote', claudeInput('PowerShell', "git push 'origin")],
       ['PowerShell: unterminated here-string', claudeInput('PowerShell', 'git commit -m @"\nmessage')],
       ['PowerShell: unterminated block comment', claudeInput('PowerShell', '<# note git status')],

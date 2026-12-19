@@ -88,8 +88,10 @@
 // builtin, exec, nohup, winpty, time, sudo, nice, timeout, xargs) and after unwrapping bash/sh -c, eval (its
 // words joined and read once more as Bash), powershell/pwsh -Command, cmd /c (also written //c, as Git Bash
 // needs it) and Start-Process. The PowerShell & call operator separates like any & does, so "& git push" is
-// git push. In PowerShell text a no-break space, U+0085 and the Unicode space and line separators end a word
-// as a space does (PS_SPACE, as Windows PowerShell 5.1 splits them); in Bash text they are part of the word.
+// git push. In PowerShell text a no-break space, U+0085 and the Unicode space, line and paragraph separators end
+// a word as a space does (PS_SPACE, as Windows PowerShell 5.1 splits them; PowerShell 7 was not measured); in
+// Bash text they are part of the word. What follows such a blank is read as PowerShell reads it: a # there
+// starts a comment, -X GET is a read.
 //
 // Rule 1, push and publish:
 //   - git push in every spelling: -C, -c, --git-dir, --work-tree, git.exe or a full path to git, the
@@ -187,9 +189,10 @@ export function parseScript(src, dialect, depth = 0) {
   return scan(String(src), 0, dialect, depth, null).segs;
 }
 
-// What ends a word in PowerShell besides the ASCII blanks: the no-break space, U+0085 and the Unicode space and
-// line separators, as the tokenizer of Windows PowerShell 5.1 splits them (one statement, two words). Bash and cmd
-// keep them inside the word, so this is for the PowerShell reading only. Written as escapes: they cannot be seen.
+// What ends a word in PowerShell besides the ASCII blanks: the no-break space, U+0085 and the Unicode space, line
+// and paragraph separators, as the tokenizer of Windows PowerShell 5.1 splits them (one statement, two words).
+// Bash keeps them inside the word, and cmd text is read as it was (not measured), so this is for the PowerShell
+// reading only. Written as escapes: they cannot be seen.
 const PS_SPACE = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
 
 // Reads from start until the closer (')' or '`') or the end; returns the commands and the index after
