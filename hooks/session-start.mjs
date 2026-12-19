@@ -21,7 +21,9 @@
 //   the local config has kit_repo as an absolute path of plain characters and that script and the two commands'
 //   own files are there. The commands stay in the repository (ADR-009 F2), so this line is how a session learns
 //   where they are; the skills say what to do without it. No config, no kit_repo, a path with a quote, a line
-//   break or the like, a checkout without the commands: no line.
+//   break or the like, a path with a backslash or a \\?\ device path (deploy writes forward slashes; the line
+//   could not show such a path as it was checked), a checkout without the commands: no line. A path without a
+//   drive letter is read on the drive of the session's folder.
 //   Any other source (clear) prints nothing. The session id is printed only when it looks like an id
 //   (letters, digits and . _ : -, at most 128 characters); otherwise it reads 未知, so the input cannot
 //   put free text into the context.
@@ -74,6 +76,9 @@ export function kitCommandOf(config, exists = isFile) {
     if (typeof repo !== 'string' || !KIT_PATH_RE.test(repo) || !path.isAbsolute(repo)) return null;
     // path.join would otherwise check a different path from the one shown in the hint.
     if (repo.split(/[\\/]/).includes('..')) return null;
+    // Deploy writes forward slashes only (slash() in scripts/lib/kit-targets.mjs). bash reads \\ inside double
+    // quotes as \, so a path with a backslash, and a device path (//?/, //./), cannot be printed as it is checked.
+    if (repo.includes('\\') || /^\/\/[?.]\//.test(repo)) return null;
     if (!KIT_FILES.every((file) => exists(path.join(repo, ...file)))) return null;
     return `node "${repo.replace(/[\\/]+$/, '')}/${KIT_ENTRY.join('/')}"`;
   } catch {
@@ -145,6 +150,12 @@ export const KIT_SELFTEST = [
   [{ kit_repo: '/opt/\u202ekit' }, true, null],
   [{ kit_repo: '/opt/$(kit)' }, true, null],
   [{ kit_repo: `/opt/${'k'.repeat(260)}` }, true, null],
+  [{ kit_repo: '//server/share/kit' }, true, 'node "//server/share/kit/scripts/autoskills.mjs"'],
+  [{ kit_repo: '\\\\server\\share\\kit' }, true, null],
+  [{ kit_repo: '\\\\?\\C:\\dir' }, true, null],
+  [{ kit_repo: '//?/C:/dir' }, true, null],
+  [{ kit_repo: '//./C:/dir' }, true, null],
+  [{ kit_repo: '/opt/kit\\x' }, true, null],
   [{ kit_repo: 7 }, true, null],
   [{ runtime: '/opt/rt' }, true, null],
   [null, true, null],

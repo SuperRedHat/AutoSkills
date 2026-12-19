@@ -464,4 +464,24 @@ describe('the command as a whole', () => {
       assert.match(r.err, /more than once: A/);
     }
   });
+
+  test('a damaged task or log file exits 1 with one line that says why, never a stack trace', async () => {
+    const damaged = [
+      [project([T('A'), null]), /^autoskills ledger: tasks\.json: entry 2 of tasks is not an object\n$/],
+      [project([T('A'), T('B', 'awaiting_manual_acceptance', { review_checklist: 'look' })]), /^autoskills ledger: tasks\.json: task B: review_checklist must be a list\n$/],
+      // Read as "no dependencies", B would be named as ready although A is not done.
+      [project([T('A'), T('B', 'todo', { dependencies: 'A' })]), /^autoskills ledger: tasks\.json: task B: dependencies must be a list of task ids\n$/],
+      [project([T('A'), T('B')], undefined, { 'logs.json': '{"logs":{}}' }), /^autoskills ledger: logs\.json: the top level must be \{ logs: \[\.\.\.\] \}\n$/],
+    ];
+    for (const [dir, why] of damaged) {
+      for (const args of [['index'], ['range', 'A..B'], ['brief']]) {
+        const r = await ledger(dir, ...args);
+        const label = `${why} ${args.join(' ')}`;
+        assert.equal(r.code, 1, label);
+        assert.equal(r.out, '', label);
+        assert.match(r.err, why, label);
+        assert.doesNotMatch(r.err, /TypeError|\n\s+at /, label);
+      }
+    }
+  });
 });

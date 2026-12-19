@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { decideSession, hintText, kitCommandOf, sessionIdOf, SELFTEST, KIT_SELFTEST } from '../../hooks/session-start.mjs';
 import { COMMANDS } from '../../scripts/autoskills.mjs';
+import { slash } from '../../scripts/lib/kit-targets.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOOK = path.join(REPO, 'hooks', 'session-start.mjs');
@@ -316,6 +317,20 @@ describe('the kit command line', () => {
     assert.equal(withKit.length, 6);
     assert.deepEqual(withKit.slice(0, 5), hintText('id', 'startup').split('\n'));
     assert.equal(decideSession({ session_id: 'id', source: 'clear' }, 'node "/opt/kit/scripts/autoskills.mjs"').context, undefined);
+  });
+
+  test('kitCommandOf: a path with a backslash or a device path gets no line; the form deploy writes still does', () => {
+    // bash reads \\ inside double quotes as \, so these could not be printed as they are checked.
+    for (const bad of ['\\\\server\\share\\kit', 'C:\\dir', 'C:\\dir\\', '\\\\?\\C:\\dir', '\\\\.\\C:\\dir', '//?/C:/dir', '//./C:/dir', '/opt/kit\\x']) {
+      assert.equal(kitCommandOf({ kit_repo: bad }, () => true), null, bad);
+    }
+    // deploy-kit writes slash(<repo>) into hook-config.json: forward slashes, a network share as //server/share.
+    assert.equal(kitCommandOf({ kit_repo: slash(REPO) }), `node "${slash(REPO)}/scripts/autoskills.mjs"`);
+    assert.doesNotMatch(slash(REPO), /\\/);
+    const asked = [];
+    assert.equal(kitCommandOf({ kit_repo: '//server/share/kit' }, (file) => { asked.push(file); return true; }), 'node "//server/share/kit/scripts/autoskills.mjs"');
+    // The file that is checked is the file the line names (path.join keeps one leading slash on POSIX).
+    assert.equal(asked[0].split(path.sep).join('/').replace(/^\/+/, '//'), '//server/share/kit/scripts/autoskills.mjs');
   });
 });
 

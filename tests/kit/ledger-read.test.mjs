@@ -82,6 +82,35 @@ describe('reading the state files', () => {
     assert.throws(() => readLedger(projectWith({ 'tasks.json': '[]' })), (err) => err.code === 'state_file_corrupt');
     assert.throws(() => readLedger(projectWith({ 'tasks.json': '{"tasks": [' })), (err) => err.code === 'state_file_unreadable');
   });
+
+  test('a task that is not an object, or dependencies or a review_checklist that is not a list, is state_file_corrupt and names the task', () => {
+    const corrupt = (tasks, why) => assert.throws(() => readLedger(ledger(tasks)),
+      (err) => err instanceof LedgerReadError && err.code === 'state_file_corrupt' && why.test(err.message), String(why));
+    corrupt([T('A'), null], /^tasks\.json: entry 2 of tasks is not an object$/);
+    corrupt([7], /^tasks\.json: entry 1 of tasks is not an object$/);
+    corrupt(['A'], /entry 1 of tasks is not an object/);
+    corrupt([[T('A')]], /entry 1 of tasks is not an object/);
+    // A string must not read as "no dependencies": B would be listed as ready next to the task it waits for.
+    corrupt([T('A'), T('B', { dependencies: 'A' })], /^tasks\.json: task B: dependencies must be a list of task ids$/);
+    corrupt([T('B', { dependencies: null })], /task B: dependencies/);
+    corrupt([T('B', { dependencies: { 0: 'A' } })], /task B: dependencies/);
+    corrupt([T('C', { review_checklist: 'look' })], /^tasks\.json: task C: review_checklist must be a list$/);
+    corrupt([{ title: 'no id', dependencies: 'A' }], /^tasks\.json: entry 1 of tasks: dependencies/);
+    // What the reader has always allowed stays allowed: a field that is missing, and a review_checklist of null.
+    const fine = readLedger(ledger([{ id: 'A', title: 'a', status: 'todo' }, T('B', { review_checklist: null })]));
+    assert.deepEqual(fine.tasks.map((t) => [t.id, t.dependencies, t.review_checklist]), [['A', [], []], ['B', [], []]]);
+  });
+
+  test('a logs.json of another shape is state_file_corrupt; a missing file and one that holds null are no logs', () => {
+    const tasks = JSON.stringify({ tasks: [T('A')] });
+    for (const text of ['{"logs":{}}', '[]', '{}', '{"logs":"x"}']) {
+      assert.throws(() => readLedger(projectWith({ 'tasks.json': tasks, 'logs.json': text })),
+        (err) => err instanceof LedgerReadError && err.code === 'state_file_corrupt' && err.message === 'logs.json: the top level must be { logs: [...] }', text);
+    }
+    assert.deepEqual(readLedger(projectWith({ 'tasks.json': tasks })).logs, []);
+    assert.deepEqual(readLedger(projectWith({ 'tasks.json': tasks, 'logs.json': 'null' })).logs, []);
+    assert.deepEqual(readLedger(projectWith({ 'tasks.json': tasks, 'logs.json': '{"logs":[1]}' })).logs, [1], 'an odd entry is left to the readers of the list');
+  });
 });
 
 describe('which task is ready', () => {
