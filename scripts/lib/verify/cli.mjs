@@ -20,6 +20,7 @@
 //   <project>/.autoskills/runs/<task>/<label>/record.json {task, label, at, checkout, shell, commit, dirty, fingerprint,
 //                                                          fingerprint_end, passed, reason,
 //                                                          commands: [{command, status, exit_code, ms, log}]}
+//   (a command has output_let_go: true when a process it left behind still held its output; see runOne)
 //   <project>/.autoskills/runs/<task>/verification.log    the index: one block a pass, appended
 // The fingerprint covers, by content, the files git tracks and the untracked files it does not ignore, so --check
 // can say whether a pass still stands for the checkout as it is now: committing the verified changes keeps it,
@@ -55,14 +56,15 @@ Options:
                        bash is Git for Windows' bash.exe, never the WSL launcher. The exit code is the shell's:
                        PowerShell reports 1 for a native command that failed, whatever its own code was
   --label <name>       the name of this pass (default: a time stamp); a label that was used is refused
-  --timeout-min <n>    a command is ended after n minutes (default: 30)
+  --timeout-min <n>    a command is ended after n minutes (default: 30, at most 35791)
   --check              run nothing: say whether the newest pass still stands. It does when it went through, the
                        commands are the same, and the checkout holds the same files with the same content (a commit
                        of the verified changes keeps it). Files git ignores are not compared: after a change to
                        dependencies, build output or local settings, run the commands again. File modes are not
-                       compared either. When files are changed or untracked it says how many: a commit made now
-                       would not hold them. A pass taken while a submodule, a nested repository or a link was
-                       listed as changed never stands: their content is not read
+                       compared either. When git lists changed, deleted or untracked files, it says how many: the
+                       commit the checkout is on does not hold those changes yet. A pass taken while a
+                       submodule, a nested repository or a link was listed as changed never stands: their
+                       content is not read
   --help               this text
 Evidence: <project>/.autoskills/runs/<task or name>/<label>/<n>.log, record.json next to them, and the index
   <project>/.autoskills/runs/<task or name>/verification.log.
@@ -83,6 +85,7 @@ const nameOk = (name) => NAME_RE.test(name) && !WINDOWS_RESERVED.test(name) && !
 const NAME_RULE = 'letters, digits, . _ - (at most 64), not a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, with or without an extension) and no dot at the end';
 const INDEX_NAME = 'verification.log';
 const DEFAULT_TIMEOUT_MIN = 30;
+const MAX_TIMEOUT_MIN = Math.floor((2 ** 31 - 1) / 60000);
 
 class UsageError extends Error {}
 /** The pass cannot start or the evidence cannot be judged: exit 1. */
@@ -111,7 +114,9 @@ export function snapshotOf(checkout) {
   const [prefix, commit] = head.out.split(/\r?\n/);
   if (prefix !== '' || !commit) return none;
   const tree = git(['--no-optional-locks', 'ls-tree', '-r', '-z', 'HEAD'], checkout);
-  const status = git(['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], checkout);
+  // --ignore-submodules=none: a project may tell git not to list a submodule with changes inside (submodule.<name>.ignore);
+  // such a submodule must still be listed, so that it is named as unseen.
+  const status = git(['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], checkout);
   if (!tree.ok || !status.ok) return none;
   const files = new Map();
   for (const entry of tree.out.split('\0')) {
@@ -253,7 +258,7 @@ function outcome(c, timeoutMin) {
 function commandLines(n, c, timeoutMin) {
   const rows = linesOf(c.command);
   const shown = rows.length > 1 ? `(a command of ${rows.length} lines, written out below)` : c.command;
-  const head = `  ${n} ${outcome(c, timeoutMin)}${c.status === 'not_run' ? '' : ` ${seconds(c.ms)}`}  ${shown}${c.log ? `  -> ${c.log}` : ''}`;
+  const head = `  ${n} ${outcome(c, timeoutMin)}${c.status === 'not_run' ? '' : ` ${seconds(c.ms)}`}  ${shown}${c.log ? `  -> ${c.log}` : ''}${c.output_let_go ? '  (a process it started still held the output: the log stops early)' : ''}`;
   return rows.length > 1 ? [head, ...rows.map((row) => `    | ${row}`)] : [head];
 }
 
@@ -319,7 +324,8 @@ function plan(args) {
   let timeoutMin = DEFAULT_TIMEOUT_MIN;
   if (o['timeout-min'] !== undefined) {
     timeoutMin = Number(o['timeout-min']);
-    if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) throw new UsageError(`--timeout-min takes a number above 0, got ${JSON.stringify(o['timeout-min'])}`);
+    // Node runs a timer of more than 2^31-1 ms at once: the command would be ended as it starts.
+    if (!Number.isFinite(timeoutMin) || timeoutMin <= 0 || timeoutMin > MAX_TIMEOUT_MIN) throw new UsageError(`--timeout-min takes a number above 0 and at most ${MAX_TIMEOUT_MIN}, got ${JSON.stringify(o['timeout-min'])}`);
   }
   if (o.shell !== undefined && !VERIFY_SHELLS.includes(o.shell)) throw new UsageError(`--shell is ${VERIFY_SHELLS.join(' or ')}, got ${JSON.stringify(o.shell)}`);
   const checkout = path.resolve(o.checkout ?? project);
@@ -374,7 +380,8 @@ function check(p, io) {
     io.stdout.write(`stale: ${where} cannot be said to stand: ${UNSEEN_WHAT} (${blind.slice(0, 5).join(', ')}${blind.length > 5 ? ', ...' : ''}); commit or remove them and run the commands again\n`);
     return 1;
   }
-  // The fingerprint is the same whether the verified changes are committed or not: say what a commit made now would leave out.
+  // The fingerprint is the same whether the verified changes are committed or not: say how many paths git still
+  // lists as changed, deleted or untracked, so that a commit of part of them is not taken for all of them.
   const open = now.dirty > 0 ? `; note: ${now.dirty} changed or untracked file(s) are not in commit ${now.commit}` : '';
   io.stdout.write(`stands: ${where} is for the checkout as it is now (files git ignores are not compared); ${rec.commands.length} command(s), index ${path.join(p.taskDir, INDEX_NAME)}${open}\n`);
   return 0;
@@ -429,7 +436,7 @@ async function pass(p, io, deps) {
       const logFile = path.join(dir, `${n}.log`);
       const r = await runOne({ spec: specs[i], cwd: p.checkout, env: deps.env, timeoutMs: p.timeoutMin * 60000, logFile, command, tag: 'verify' });
       const status = r.timed_out ? 'timed_out' : r.error ? 'not_started' : r.exit_code === 0 ? 'passed' : 'failed';
-      c = { command, status, exit_code: r.exit_code, ms: r.ms, log: rel(logFile), ...(r.error ? { error: r.error } : {}) };
+      c = { command, status, exit_code: r.exit_code, ms: r.ms, log: rel(logFile), ...(r.error ? { error: r.error } : {}), ...(r.output_let_go ? { output_let_go: true } : {}) };
       if (status !== 'passed') {
         failed = status === 'timed_out' ? `command ${n} did not finish in ${p.timeoutMin} min`
           : status === 'not_started' ? `command ${n} could not start`

@@ -842,6 +842,10 @@ describe('whether a pass still stands', () => {
     fs.writeFileSync(path.join(p.proj, 'sub', 'data.txt'), 'changed inside the submodule\n');
     const first = snapshotOf(p.proj);
     assert.deepEqual(first.unseen, ['sub']);
+    // A project may tell git not to list a submodule with changes inside; here it is listed all the same.
+    gitIn(p.proj, 'config', 'submodule.sub.ignore', 'all');
+    assert.equal(gitIn(p.proj, 'status', '--porcelain'), '', 'to a plain git status the checkout now looks clean');
+    assert.deepEqual(snapshotOf(p.proj), first);
     const stale = await verify([p.proj, '--task', 'T1', '--check'], clock);
     assert.equal(stale.code, 1, 'the pass was taken with the submodule clean');
     const pass = await verify([p.proj, '--task', 'T1', '--label', 'dirty'], later(1));
@@ -917,6 +921,7 @@ describe('the command line', () => {
       [[p.proj, '--task', 'T1', '--shell', 'zsh'], /--shell is powershell or bash/],
       [[p.proj, '--task', 'T1', '--timeout-min', '0'], /--timeout-min takes a number above 0/],
       [[p.proj, '--task', 'T1', '--timeout-min', 'soon'], /--timeout-min takes a number above 0/],
+      [[p.proj, '--task', 'T1', '--timeout-min', '35792'], /--timeout-min takes a number above 0 and at most 35791, got "35792"/],
       [[p.proj, '--task', 'T1', '--check', '--label', 'x'], /--check runs nothing/],
       [[p.proj, '--task', 'T1', '--frobnicate'], /frobnicate/],
     ]) {
@@ -983,7 +988,7 @@ describe('a command that leaves a process holding its output', () => {
       const l = leave();
       try {
         const r = await l.run(String(code), { timeoutMs: 20000 });
-        assert.deepEqual({ ...r, ms: null }, { exit_code: code, ms: null, timed_out: false, error: null });
+        assert.deepEqual({ ...r, ms: null }, { exit_code: code, ms: null, timed_out: false, error: null, output_let_go: true });
         assert.ok(r.ms < 15000, `returned after ${r.ms} ms`);
         assert.equal(alive(pidsOf(l.pids)[0]), true, 'the process it left is still there: the pipes were held when the call returned');
         const log = fs.readFileSync(l.log, 'utf8');
@@ -999,7 +1004,9 @@ describe('a command that leaves a process holding its output', () => {
     const l = leave();
     try {
       const r = await l.run('hold', { timeoutMs: 2000 });
-      assert.deepEqual({ ...r, ms: null }, { exit_code: null, ms: null, timed_out: true, error: null });
+      // Where the whole tree is ended (Windows) the output closes by itself; elsewhere the process left behind holds it.
+      assert.deepEqual([r.exit_code, r.timed_out, r.error], [null, true, null]);
+      if (WIN) assert.equal('output_let_go' in r, false);
       assert.ok(r.ms < 15000, `returned after ${r.ms} ms`);
       assert.match(fs.readFileSync(l.log, 'utf8'), /\n\[t\] ended after 2 s without finishing\n/);
       assert.equal(alive(pidsOf(l.pids)[1]), false, 'the shell was ended');
@@ -1012,7 +1019,7 @@ describe('a command that leaves a process holding its output', () => {
     const l = leave();
     try {
       const r = await l.run('hold', { timeoutMs: 1000, kill: () => {} });
-      assert.deepEqual({ ...r, ms: null }, { exit_code: null, ms: null, timed_out: true, error: null });
+      assert.deepEqual({ ...r, ms: null }, { exit_code: null, ms: null, timed_out: true, error: null, output_let_go: true });
       assert.ok(r.ms < 15000, `returned after ${r.ms} ms`);
       assert.ok(fs.readFileSync(l.log, 'utf8').endsWith('\n[t] ended after 1 s without finishing\n[t] the shell did not end when it was killed; the log stops here\n'));
     } finally {
@@ -1028,7 +1035,11 @@ describe('a command that leaves a process holding its output', () => {
       const r = await verify([p.proj, '--name', 'bg', '--cmd', 'node leave.mjs ../pids.txt 0', '--cmd', 'node trace.mjs after', '--shell', 'bash', '--label', 'a'], clock);
       assert.equal(r.code, 0, r.out + r.err);
       const rec = p.record('bg', 'a');
-      assert.deepEqual(rec.commands.map((c) => [c.status, c.exit_code]), [['passed', 0], ['passed', 0]]);
+      assert.deepEqual(rec.commands.map((c) => [c.status, c.exit_code, c.output_let_go]), [['passed', 0, true], ['passed', 0, undefined]]);
+      // The index says it on the line of the command, so a reader of the index alone knows the log is cut.
+      const rows = p.index('bg').split('\n');
+      assert.match(rows[1], /^  1 \[exit 0\] [\d.]+ s  node leave\.mjs \.\.\/pids\.txt 0  -> \.autoskills\/runs\/bg\/a\/1\.log  \(a process it started still held the output: the log stops early\)$/);
+      assert.match(rows[2], /^  2 \[exit 0\] [\d.]+ s  node trace\.mjs after  -> \.autoskills\/runs\/bg\/a\/2\.log$/);
       assert.ok(rec.commands[0].ms < 15000, `command 1 took ${rec.commands[0].ms} ms`);
       assert.match(fs.readFileSync(path.join(p.taskDir('bg'), 'a', '1.log'), 'utf8'), /\n\[verify\] exit 0\n\[verify\] a process the command started still held its output 2000 ms after the shell ended; the log stops here\n$/);
       assert.deepEqual(p.trace().map((l) => l[0]), ['after'], 'the next command ran');

@@ -86,6 +86,7 @@ const KILL_WAIT_MS = 3000;
 /**
  * Run one command to its end, its output into logFile: {exit_code, ms, timed_out, error}. exit_code is null when the
  * command was ended at the timeout or could not start. `tag` names the caller in the notes the log ends with.
+ * output_let_go: true is added when the output was let go before every holder had closed it (see below).
  *
  * The end of the command is the end of its shell, not of its output: a process the command left behind (`server &`,
  * a build daemon) keeps the pipes open after the shell is gone. So once the shell has ended, its output gets graceMs
@@ -122,7 +123,7 @@ export function runOne({ spec, cwd, env, timeoutMs, logFile, command, tag = 'dri
         : exited ? `[${tag}] a process the command started still held its output ${graceMs} ms after the shell ended; the log stops here\n`
           : `[${tag}] the shell did not end when it was killed; the log stops here\n`;
       const tailNote = `${timedOut ? `\n[${tag}] ended after ${Math.round(timeoutMs / 1000)} s without finishing\n` : `\n[${tag}] exit ${code}\n`}${held}`;
-      log.end(tailNote, () => resolve({ exit_code: timedOut ? null : code, ms: Date.now() - started, timed_out: timedOut, error: error || null }));
+      log.end(tailNote, () => resolve({ exit_code: timedOut ? null : code, ms: Date.now() - started, timed_out: timedOut, error: error || null, ...(letGo ? { output_let_go: true } : {}) }));
     };
     // `close` waits for every holder of the pipes; this ends the wait for those that are not the shell.
     const letGoOf = (code) => {
