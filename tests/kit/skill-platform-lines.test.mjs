@@ -38,10 +38,11 @@ function platformLines(text) {
 // is what the files hold now: a new line for one platform has to make room, or the ceiling is raised on purpose.
 const CODEX_ONLY_BEFORE = 2770;
 const CODEX_ONLY_MAX = 2584;
-// AS3-412 and AS3-415 raised the Claude ceiling on purpose, from 1204 to 1324: what verify --check also tells
-// (project-next, +7), the index without a range and the reach of --awaiting-pass (project-next, +57;
-// project-status, +8), and how a kept snapshot is checked after a compaction (a new line of project-resume, +60).
-const CLAUDE_ONLY_MAX = 1324;
+// AS3-415 raised the Claude ceiling on purpose, from 1204 to 1352. The files held 1199 before it (what verify
+// --check also tells, AS3-412, +7, still fit under 1204). It adds the index without a range and the reach of
+// --awaiting-pass (project-next, +57; project-status, +11) and how a kept snapshot is checked after a compaction
+// (a new line of project-resume, +85): 1199 + 57 + 11 + 85 = 1352.
+const CLAUDE_ONLY_MAX = 1352;
 // Lines that name both platforms count for neither side, so they get a ceiling of their own.
 const BOTH_MAX = 418;
 
@@ -221,8 +222,12 @@ describe('the kit commands the skills give Claude Code', () => {
     assert.match(ids.out, /^scope: 2 task\(s\); 1 more listed as dependencies or replacements\n/);
     // What the help says about --awaiting-pass: the view cannot tell how far the contract lets it go.
     assert.match(help.out.replace(/\s+/g, ' '), /--awaiting-pass a task awaiting acceptance satisfies its dependents unless it is a stage gate \(for a project whose contract says so; this view cannot tell how far the contract lets that go, so check the ready line against it\)/);
-    assert.match(skill('project-next'), /仅契约明示“待验收不挡下游：是”且在适用范围时/, 'the line the Claude line points at (下条) names the reach');
-    assert.match(lineOf(KIT_LINES[3]), /（契约写“待验收不挡下游：是”时加 `--awaiting-pass`，适用范围另核对）/);
+    const nextLines = skill('project-next').split(/\r?\n/);
+    assert.match(nextLines[nextLines.indexOf(lineOf(KIT_LINES[0])) + 1], /^- 选 todo，.*仅契约明示“待验收不挡下游：是”且在适用范围时/, 'the line right after the Claude line (下条) names the reach');
+    assert.match(lineOf(KIT_LINES[3]), /（契约写“待验收不挡下游：是”时加 `--awaiting-pass`，适用范围按契约另核对）/);
+    // The README and docs/run.md say the same next to the option.
+    assert.ok(read('README.md').includes('仅在项目允许待验收任务放行下游时加 `--awaiting-pass`，阶段关卡始终阻挡。这个选项不区分契约允许的范围，就绪行要按契约再核对。'));
+    assert.ok(read('docs/run.md').includes('加 `--awaiting-pass`。它不区分契约允许的范围，就绪行要按契约再核对。'));
 
     // project-feedback: a range in ledger order with id, status and stage gate; exit 1 for an end that is not there or a reversed range.
     const range = await run(KIT_LINES[2][1]);
@@ -281,9 +286,11 @@ describe('text for both platforms', () => {
 
   test('project-resume: evidence kept across a compaction needs the snapshot checked on the spot; Claude is pointed at verify --check', () => {
     const lines = skill('project-resume').split(/\r?\n/);
-    const at = lines.indexOf('- 同一会话压缩且执行未中断时，复用能从本会话日志核实、快照未变的证据，接着做未完成的步骤。快照未变要当场核对：提交号和 `git status --short` 与验证时一致，不凭压缩摘要认定。真正中断或对不上，按卡在 in_progress、auto_verified 的两条复验。');
+    // A list of changed paths says nothing about what is in them, so without the kit only a clean checkout at the
+    // recorded commit counts; verify --check compares by content (tests/kit/autoskills-verify.test.mjs).
+    const at = lines.indexOf('- 同一会话压缩且执行未中断时，复用能从本会话日志核实、快照未变的证据，接着做未完成的步骤。快照未变要当场核对，不凭压缩摘要认定：验证后已提交、提交号记在账本或日志里的，`git rev-parse HEAD` 仍是它、`git status --short` 没有输出才算；验证后还没提交的改动证明不了没变，从第一条起重跑验证命令。真正中断或对不上，按卡在 in_progress、auto_verified 的两条复验。');
     assert.ok(at > 0, 'the line for both platforms');
-    assert.equal(lines[at + 1], '- Claude：有套件命令时，用 project-next 第 3 步的 verify 加 `--check` 核对。');
+    assert.equal(lines[at + 1], '- Claude：有套件命令时改用 project-next 第 3 步的 verify 加 `--check`：按文件内容比对，未提交的改动也算得出，退出 0 才复用。');
     // The two lines it names follow, in that order, and project-next step 3 does give --check.
     assert.match(lines[at + 2], /^- 卡在 in_progress 的任务接着做/);
     assert.match(lines[at + 3], /^- 卡在 auto_verified 的任务/);
