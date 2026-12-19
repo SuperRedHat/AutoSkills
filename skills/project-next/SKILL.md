@@ -25,7 +25,7 @@ Codex 支持工具编排时，独立读取一起发起、逐项检查，有依�
 ### 1. 取就绪任务
 - 先限定范围。单项用 `get_task_by_id`，只沿必要依赖和替代链补读。未限定范围且待验收挡下游时用 `get_next_task`，已有同一快照的 next_task 就复用。
 - 点名区间、需比较多个候选或契约允许待验收放行时，按账本创建顺序选范围，范围外的依赖只读。Codex 能先处理结果时，在工具内对 `get_all_tasks` 做筛选，只返回候选项及相关依赖的索引（大账本示例见同目录 `codex-read.md`），只展开选中任务的全文。其他环境按状态和 id 补查，确需全局顺序时核对完整列表。
-- Claude：SessionStart 提示里有“套件命令”时，区间和多候选先跑 `<套件命令> ledger <主检出> index --range <首>..<尾>`（只读；契约写“待验收不挡下游：是”时加 `--awaiting-pass`，其余选项见 `--help`），只对选中的任务读全文。提示里没有套件命令时照原来的读工具做。
+- Claude：SessionStart 提示里有“套件命令”时，区间和多候选先跑 `<套件命令> ledger <主检出> index --range <首>..<尾>`（只读；无区间时去掉 `--range`，默认 `--open`，或加 `--ids <a,b>`；契约写“待验收不挡下游：是”时加 `--awaiting-pass`，适用范围另按下条核对；其余选项见 `--help`），只对选中的任务读全文。提示里没有套件命令时照原来的读工具做。
 - 选 todo，依赖须为 done，或沿 superseded 的 replacement_task_id 链到 done。仅契约明示“待验收不挡下游：是”且在适用范围时，awaiting_manual_acceptance 且 stage_gate=false 也满足。cancelled、缺失、循环均不满足。priority 高的优先，同分按创建顺序。
 - 同一轮复用已核实的索引和详情。写入后按成功结果更新，重新判断就绪和阻塞，不能沿用旧的 next_task。部分失败、并发变化或恢复时重查受影响项，切换项目时丢弃旧索引。取不到就绪任务时只补缺项，截断、错误或信息不足不能当作完成。
 
@@ -62,7 +62,7 @@ Codex 支持工具编排时，独立读取一起发起、逐项检查，有依�
   - acceptance_mode=auto，或 milestone_manual 且 stage_gate=false：改成 done；
   - acceptance_mode=manual，或 milestone_manual 且 stage_gate=true：改成 awaiting_manual_acceptance，把 review_checklist 和证据位置列给用户。
 - 只用这些迁移：todo→in_progress→auto_verified→done 或 awaiting_manual_acceptance。awaiting_manual_acceptance 之后只交给 project-feedback 处理用户本人的验收，这里不改它。
-- 核对停点及截止时间（每项结束用命令查时间，来不及的不开始）。同轮按第 1 步取下一项。待验收只影响相关依赖，不能越过阶段门或本轮范围。
+- 核对停点及截止时间（每项结束用命令查时间，来不及的不开始）。仍可继续时同轮按第 1 步取下一项。待验收只影响相关依赖，不能越过阶段门或本轮范围。
 
 ## Codex 推送
 仅本人明确要求推送、本人在场、Windows 本地交互式 Codex 根线程时，读同目录的 `codex-push.md` 并照它做。其他情况不读。

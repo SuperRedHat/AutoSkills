@@ -24,7 +24,8 @@ description: 说"继续""继续项目""接着上次的做""resume"或需恢复�
 
 ## 3. 接着做
 - 只恢复本轮范围内的任务。范围外的依赖只读。
-- 同一会话压缩且执行未中断时，复用能从本会话日志核实、快照未变的证据，接着做未完成的步骤。真正中断按下面两条复验。
+- 同一会话压缩且执行未中断时，复用能从本会话日志核实、快照未变的证据，接着做未完成的步骤。快照未变要当场核对：提交号和 `git status --short` 与验证时一致，不凭压缩摘要认定。真正中断或对不上，按卡在 in_progress、auto_verified 的两条复验。
+- Claude：有套件命令时，用 project-next 第 3 步的 verify 加 `--check` 核对。
 - 卡在 in_progress 的任务接着做（1.5.1 不允许 in_progress→todo）：先在本会话重跑它的 verification_commands，按结果补实现或往下推进。notes 里写着"受阻"的，阻塞没解除就跳过。
 - 卡在 auto_verified 的任务（会话在 auto_verified 和 done 或 awaiting_manual_acceptance 之间中断）也接着处理：在本会话重跑它的 verification_commands；通过就按验收字段推进，规则同 project-next 第 6 步；不通过按 project-next 的"受阻"处理，任务留在 auto_verified（1.5.1 不允许退回 in_progress）。
 - 写 notes 前先用 `get_task_by_id` 读出原内容，把新的一段接在后面整段传入：1.5.1 的 `edit_task`、`update_task_status` 会整段覆盖 notes，不能丢掉已记的假设、受阻原因和提交号。
