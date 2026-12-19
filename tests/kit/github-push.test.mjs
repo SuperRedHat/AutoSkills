@@ -190,9 +190,12 @@ test('system tools and every child environment come from Windows itself, not fro
     COR_ENABLE_PROFILING: '1', COR_PROFILER_PATH: evil, CORECLR_PROFILER_PATH_64: evil, COMPlus_gcServer: '1',
     DOTNET_STARTUP_HOOKS: evil, dotnet_additional_deps: evil, PSModulePath: evil, PSMODULEPATH: evil,
     SSL_CERT_FILE: evil, ssl_cert_dir: evil, SSLKEYLOGFILE: evil, autoskills_push_display: 'confirmed',
+    // OpenSSL loads the modules its config names; a .NET program takes its runtime and its app domain manager from these.
+    OPENSSL_CONF: evil, openssl_modules: evil, OPENSSL_ENGINES: evil, GCM_TRACE: evil, gcm_trace_secrets: '1',
+    APPDOMAIN_MANAGER_ASM: evil, AppDomain_Manager_Type: evil, DOTNET_ROOT: evil, 'DOTNET_ROOT(x86)': evil,
   };
   const kept = { PATH: path.resolve('bin'), HOME: path.resolve('home'), USERPROFILE: path.resolve('home'),
-    GCM_CREDENTIAL_STORE: 'wincredman', NO_PROXY: 'localhost', DOTNET_ROOT: path.resolve('dotnet') };
+    GCM_CREDENTIAL_STORE: 'wincredman', NO_PROXY: 'localhost', XDG_CONFIG_HOME: path.resolve('home', 'config') };
   const run = simulate({ env: { ...planted, ...kept } });
   assert.ifError(run.error);
   assert.equal(run.pushes.length, 1);
@@ -218,7 +221,7 @@ test('system tools and every child environment come from Windows itself, not fro
     assert.equal(env.CODEX_THREAD_ID, 'test');
     assert.deepEqual(names.filter(name => /^git_/i.test(name)).sort(),
       ['GIT_ALLOW_PROTOCOL', 'GIT_ASKPASS', 'GIT_NO_REPLACE_OBJECTS', 'GIT_TERMINAL_PROMPT'], call.kind);
-    assert.deepEqual(names.filter(name => /^(cor_|coreclr_|complus_|dotnet_startup_hooks$|dotnet_additional_deps$|psmodulepath$|ssl_cert_|sslkeylogfile$)/i.test(name)), [], call.kind);
+    assert.deepEqual(names.filter(name => /^(cor_|coreclr_|complus_|dotnet_|appdomain_manager_|openssl_|gcm_trace|psmodulepath$|ssl_cert_|sslkeylogfile$)/i.test(name)), [], call.kind);
     assert.deepEqual(names.filter(name => /^autoskills_push_display$/i.test(name)), call.kind === 'dialog' ? ['AUTOSKILLS_PUSH_DISPLAY'] : [], call.kind);
     assert.ok(!Object.values(env).includes(evil), 'no planted value reaches ' + call.kind);
   }
@@ -285,6 +288,14 @@ test('a proxy Git would use is shown without its credentials; one that cannot be
   assert.deepEqual(shown({ env: { ALL_PROXY: 'socks5://127.0.0.1:1080' } }), ['经代理  socks5://127.0.0.1:1080']);
   assert.deepEqual(shown({ env: { HTTPS_PROXY: 'one.example:1', ALL_PROXY: 'two.example:2' } }), ['经代理  http://one.example:1']);
   assert.deepEqual(shown({ before: { [proxyKey]: 'config.example:9' }, env: { HTTPS_PROXY: 'env.example:1' } }), ['经代理  http://config.example:9']);
+  // The scheme is shown as it is written, the host in lower case.
+  assert.deepEqual(shown({ before: { [proxyKey]: 'SOCKS5://Proxy.Example:1080' } }), ['经代理  SOCKS5://proxy.example:1080']);
+  // Two spellings of one name: the one a child process gets (the first in sort order) is the one shown.
+  assert.deepEqual(shown({ env: { https_proxy: 'lower.example:2', HTTPS_PROXY: 'upper.example:1' } }), ['经代理  http://upper.example:1']);
+  // Shown although Git may not use it: an http.proxy set to nothing reads like one that is not set, and the
+  // exception list is not read. The window never shows less than Git uses.
+  assert.deepEqual(shown({ before: { [proxyKey]: { status: 0, stdout: '\n' } }, env: { HTTPS_PROXY: 'env.example:1' } }), ['经代理  http://env.example:1']);
+  assert.deepEqual(shown({ env: { HTTPS_PROXY: 'env.example:1', NO_PROXY: 'github.com' } }), ['经代理  http://env.example:1']);
   // The proxy variables are not taken from the children: Git needs them to reach the proxy that is shown.
   const viaEnv = simulate({ env: { HTTPS_PROXY: 'proxy.example:3128' } });
   assert.equal(viaEnv.pushes[0].settings.env.HTTPS_PROXY, 'proxy.example:3128');

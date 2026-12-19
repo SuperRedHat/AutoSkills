@@ -10,11 +10,13 @@ const SELF = fileURLToPath(import.meta.url);
 const GIT_TIMEOUT_MS = 120000;
 const PUSH_TIMEOUT_MS = 600000;
 const unsafeDisplay = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
-// Caller variables that pick another repository, config, Git program or certificate check, that write keys or
-// traces, or that load code into PowerShell or a .NET credential helper; and the names this entry sets itself.
-// Windows names ignore case, so they are matched that way. PATH, the profile folders and the proxy variables
-// stay: Git cannot work without the first two, and the proxy is shown in the window.
-const droppedEnv = /^(GIT_.*|COR_.*|CORECLR_.*|COMPLUS_.*|DOTNET_STARTUP_HOOKS|DOTNET_ADDITIONAL_DEPS|PSModulePath|SSL_CERT_FILE|SSL_CERT_DIR|SSLKEYLOGFILE|SystemRoot|windir|GCM_INTERACTIVE|AUTOSKILLS_PUSH_DISPLAY)$/is;
+// Caller variables that pick another repository, config, Git program or certificate check (GIT_, SSL_CERT_),
+// that write keys or traces (SSLKEYLOGFILE, GCM_TRACE), or that load code into Git's TLS library (OPENSSL_: its
+// config can name a module to load), into PowerShell or into a .NET credential helper (COR_, CORECLR_, COMPLUS_,
+// DOTNET_, APPDOMAIN_MANAGER_, PSModulePath); and the names this entry sets itself. Windows names ignore case,
+// so they are matched that way. PATH, the profile folders and the proxy variables stay: Git cannot work without
+// the first two, and the proxy is shown in the window.
+const droppedEnv = /^(GIT_.*|OPENSSL_.*|SSL_CERT_FILE|SSL_CERT_DIR|SSLKEYLOGFILE|GCM_TRACE.*|COR_.*|CORECLR_.*|COMPLUS_.*|DOTNET_.*|APPDOMAIN_MANAGER_.*|PSModulePath|SystemRoot|windir|GCM_INTERACTIVE|AUTOSKILLS_PUSH_DISPLAY)$/is;
 
 const dialog = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -79,7 +81,7 @@ function envValue(name) {
 }
 
 /**
- * Scheme, host and port of a proxy setting; a user name or password is never shown. Only the plain forms are
+ * Scheme (as it is written), host and port of a proxy setting; a user name or password is never shown. Only the plain forms are
  * read (scheme://user:password@host:port, with the scheme and the user part optional, and no @ / \ ? # or
  * blank inside the user part), so that this reading and curl's cannot differ; anything else stops the push.
  */
@@ -89,7 +91,7 @@ function shownProxy(value) {
   const found = unsafeDisplay.test(value) ? null :
     /^(?:([A-Za-z][A-Za-z0-9+.-]*):\/\/)?(?:[^\s/\\@?#]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?\/?$/.exec(text);
   if (!found) throw Error('无法识别 Git 将使用的代理，停止推送。');
-  return (found[1] || 'http').toLowerCase() + '://' + found[2].toLowerCase() + (found[3] ? ':' + found[3] : '');
+  return (found[1] || 'http') + '://' + found[2].toLowerCase() + (found[3] ? ':' + found[3] : '');
 }
 
 function snapshot(git, gitConfig) {
@@ -121,8 +123,9 @@ function snapshot(git, gitConfig) {
   if (!['', 'true'].includes(gitConfig('--bool', '--get-urlmatch', 'http.sslverify', url))) {
     throw Error('Git 对该地址关闭了证书校验，停止推送。');
   }
-  // A proxy is allowed and shown. Git asks its config first, then the variables curl reads; an exception list
-  // (NO_PROXY) is not read here, so a proxy may be shown that Git will not use for this host.
+  // A proxy is allowed and shown. Git asks its config first, then the variables curl reads. An exception list
+  // (NO_PROXY) is not read here, and an http.proxy set to nothing (Git then uses no proxy) reads like one that is
+  // not set: a proxy may be shown that Git will not use for this host, never the other way round.
   const proxy = shownProxy(gitConfig('--get-urlmatch', 'http.proxy', url) ||
     envValue('HTTPS_PROXY') || envValue('ALL_PROXY'));
   return { root, url, ref, oid, proxy };
