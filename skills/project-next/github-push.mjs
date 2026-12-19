@@ -1,8 +1,20 @@
 // One interactive Windows request, one confirmed GitHub branch update.
 // No CLI options, saved approvals, shell interpolation or automatic retries.
 import childProcess from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url);
+// The push itself may take longer than any other Git call; the rest keep the two minutes they had.
+const GIT_TIMEOUT_MS = 120000;
+const PUSH_TIMEOUT_MS = 600000;
+const unsafeDisplay = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
+// Caller variables that pick another repository, config, Git program or certificate check, that write keys or
+// traces, or that load code into PowerShell or a .NET credential helper; and the names this entry sets itself.
+// Windows names ignore case, so they are matched that way. PATH, the profile folders and the proxy variables
+// stay: Git cannot work without the first two, and the proxy is shown in the window.
+const droppedEnv = /^(GIT_.*|COR_.*|CORECLR_.*|COMPLUS_.*|DOTNET_STARTUP_HOOKS|DOTNET_ADDITIONAL_DEPS|PSModulePath|SSL_CERT_FILE|SSL_CERT_DIR|SSLKEYLOGFILE|SystemRoot|windir|GCM_INTERACTIVE|AUTOSKILLS_PUSH_DISPLAY)$/is;
 
 const dialog = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -17,14 +29,16 @@ if ($result -ne [System.Windows.Forms.DialogResult]::Yes) { exit 3 }
 [Console]::Write('confirmed')
 `;
 
-function run(exe, args, env, timeout = 15000) {
+function run(exe, args, env, timeout = 15000, unsetIsEmpty = false) {
   const result = childProcess.spawnSync(exe, args, {
     env, shell: false, windowsHide: true, timeout, encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // git config exits 1 and prints nothing when the key is not set.
+  if (unsetIsEmpty && result.status === 1 && !result.error && !result.signal && !result.stdout) return '';
   // Git errors may contain credentials. Do not print raw diagnostics.
   if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== 'string') {
-    throw Error('命令失败或超时');
+    throw Object.assign(Error('命令失败或超时'), { timedOut: result.error?.code === 'ETIMEDOUT' });
   }
   return result.stdout.replace(/\r?\n$/, '');
 }
@@ -37,12 +51,52 @@ function assertInteractive() {
   }
 }
 
-function snapshot(git) {
+/** The folder Windows loaded ntdll.dll from. Unlike SystemRoot, a caller cannot point it elsewhere. */
+function systemDirectory() {
+  const report = process.report;
+  // Where Node knows the switch, leave the network out of the report: only the list of loaded files is read.
+  const known = Boolean(report) && 'excludeNetwork' in report;
+  const before = known ? report.excludeNetwork : undefined;
+  let files;
+  try {
+    if (known) report.excludeNetwork = true;
+    files = report.getReport().sharedObjects;
+  } catch {
+    files = null;
+  } finally {
+    if (known) report.excludeNetwork = before;
+  }
+  const ntdll = Array.isArray(files) && files.find(file => typeof file === 'string' &&
+    /^[A-Za-z]:\\(?:[^\\]+\\)*(?:System32|SysWOW64)\\ntdll\.dll$/i.test(file));
+  if (!ntdll || unsafeDisplay.test(ntdll)) throw Error('无法确定 Windows 系统目录，没有推送。');
+  return path.dirname(ntdll);
+}
+
+/** The caller's value of a variable, whatever the case of its name (where two spellings exist, the one a child gets). */
+function envValue(name) {
+  const key = Object.keys(process.env).filter(k => k.toLowerCase() === name.toLowerCase()).sort()[0];
+  return key ? String(process.env[key] ?? '') : '';
+}
+
+/**
+ * Scheme, host and port of a proxy setting; a user name or password is never shown. Only the plain forms are
+ * read (scheme://user:password@host:port, with the scheme and the user part optional, and no @ / \ ? # or
+ * blank inside the user part), so that this reading and curl's cannot differ; anything else stops the push.
+ */
+function shownProxy(value) {
+  const text = value.trim();
+  if (!text) return '';
+  const found = unsafeDisplay.test(value) ? null :
+    /^(?:([A-Za-z][A-Za-z0-9+.-]*):\/\/)?(?:[^\s/\\@?#]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?\/?$/.exec(text);
+  if (!found) throw Error('无法识别 Git 将使用的代理，停止推送。');
+  return (found[1] || 'http').toLowerCase() + '://' + found[2].toLowerCase() + (found[3] ? ':' + found[3] : '');
+}
+
+function snapshot(git, gitConfig) {
   const root = git('rev-parse', '--show-toplevel');
   const url = git('config', '--get-all', 'remote.origin.url');
   const ref = git('symbolic-ref', '--quiet', 'HEAD');
   const oid = git('rev-parse', '--verify', 'HEAD^{commit}');
-  const unsafeDisplay = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
   if (unsafeDisplay.test(root) || path.relative(process.cwd(), root) !== '') {
     throw Error('请在目标仓库根目录发起请求。');
   }
@@ -54,28 +108,46 @@ function snapshot(git) {
       !/^[0-9a-f]{40}$/.test(oid) || git('check-ref-format', ref) !== '') {
     throw Error('需要有效的当前分支和完整提交号。');
   }
-  // An explicit URL may itself name a remote. pushInsteadOf can also change the destination.
+  // An explicit URL may itself name a remote. pushInsteadOf can also change the destination, and
+  // http.curloptResolve can send the host name to another address.
   const keys = git('config', '--null', '--name-only', '--list').split('\0');
   if (keys.some(key => /^url\..*\.(push)?insteadof$/is.test(key) ||
-      /^remote\.https:\/\//i.test(key) || /^http\..+\.followredirects$/is.test(key))) {
-    throw Error('检测到 Git 地址改写、地址同名远端或按地址设置的重定向，停止推送。');
+      /^remote\.https:\/\//i.test(key) || /^http\..+\.followredirects$/is.test(key) ||
+      /^http\.(.+\.)?curloptresolve$/is.test(key))) {
+    throw Error('检测到 Git 地址改写、地址同名远端、按地址设置的重定向或指定解析，停止推送。');
   }
-  return { root, url, ref, oid };
+  // http.<url>.sslVerify outranks any -c option, so ask Git which value applies to this URL. Not set (nothing
+  // printed) and true keep the check; anything else stops here, and so does a value Git cannot read.
+  if (!['', 'true'].includes(gitConfig('--bool', '--get-urlmatch', 'http.sslverify', url))) {
+    throw Error('Git 对该地址关闭了证书校验，停止推送。');
+  }
+  // A proxy is allowed and shown. Git asks its config first, then the variables curl reads; an exception list
+  // (NO_PROXY) is not read here, so a proxy may be shown that Git will not use for this host.
+  const proxy = shownProxy(gitConfig('--get-urlmatch', 'http.proxy', url) ||
+    envValue('HTTPS_PROXY') || envValue('ALL_PROXY'));
+  return { root, url, ref, oid, proxy };
 }
 
 export function main() {
   assertInteractive();
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
-    GIT_ASKPASS: '', GIT_ALLOW_PROTOCOL: 'https', GIT_NO_REPLACE_OBJECTS: '1' };
-  const system = path.join(process.env.SystemRoot, 'System32');
+  const system = systemDirectory();
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !droppedEnv.test(key))),
+    SystemRoot: path.dirname(system), windir: path.dirname(system),
+    GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
+    GIT_ASKPASS: '', GIT_ALLOW_PROTOCOL: 'https', GIT_NO_REPLACE_OBJECTS: '1',
+  };
   const gitExe = run(path.join(system, 'where.exe'), ['$PATH:git.exe'], env).split(/\r?\n/)[0];
-  if (!path.isAbsolute(gitExe)) throw Error('未找到 Git。');
-  const git = (...args) => run(gitExe, ['-c', 'http.followRedirects=false', '-c', 'core.askPass=', ...args], env, 120000);
-  const target = snapshot(git);
-  const { root, url, ref, oid } = target;
+  if (!path.isAbsolute(gitExe) || unsafeDisplay.test(gitExe)) throw Error('未找到 Git。');
+  const prefix = ['-c', 'http.followRedirects=false', '-c', 'core.askPass='];
+  const git = (...args) => run(gitExe, [...prefix, ...args], env, GIT_TIMEOUT_MS);
+  const gitConfig = (...args) => run(gitExe, [...prefix, 'config', ...args], env, GIT_TIMEOUT_MS, true);
+  const target = snapshot(git, gitConfig);
+  const { root, url, ref, oid, proxy } = target;
   const display = [
     '是否仅推送这一次？请核对项目、地址和提交。', '',
-    '本地仓库  ' + root, '目标地址  ' + url, '目标分支  ' + ref, '提交  ' + oid, '',
+    '本地仓库  ' + root, '目标地址  ' + url, '目标分支  ' + ref, '提交  ' + oid,
+    '所用 Git  ' + gitExe, ...(proxy ? ['经代理  ' + proxy] : []), '',
     '将发送该提交及远端缺少的历史。选“否”或等待两分钟取消。',
   ].join('\r\n');
   let reply;
@@ -88,20 +160,38 @@ export function main() {
   }
   if (reply !== 'confirmed') throw Error('未获得窗口确认，没有推送。');
   assertInteractive();
-  if (JSON.stringify(snapshot(git)) !== JSON.stringify(target)) {
-    throw Error('确认期间仓库、地址、分支或提交发生变化，没有推送。');
+  if (JSON.stringify(snapshot(git, gitConfig)) !== JSON.stringify(target)) {
+    throw Error('确认期间仓库、地址、分支、提交或代理发生变化，没有推送。');
   }
+  const unverified = '已经尝试一次推送，远端结果未核实。请检查分支、权限或本人登录状态，不自动重试。';
   try {
     // Force an object expression. A plain hex string could also be a local ref name.
-    git('push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--', url, oid + '^{commit}:' + ref);
+    run(gitExe, [...prefix, 'push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--', url, oid + '^{commit}:' + ref],
+      env, PUSH_TIMEOUT_MS);
+  } catch (error) {
+    // At the limit Windows ends only the process Node started: the Git helpers under it may still finish the
+    // push. Nothing is read back and nothing is sent again.
+    throw Error(error.timedOut
+      ? '已经尝试一次推送：超过十分钟没有结束，已停止等待，远端结果未核实。后台的 Git 可能仍在发送，请稍后核对远端，不自动重试。'
+      : unverified);
+  }
+  try {
     if (git('ls-remote', '--exit-code', '--refs', '--', url, ref) !== oid + '\t' + ref) throw Error();
   } catch {
-    throw Error('已经尝试一次推送，远端结果未核实。请检查分支、权限或本人登录状态，不自动重试。');
+    throw Error(unverified);
   }
   return '远端已核实 ' + url + ' ' + ref + ' ' + oid;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Both sides by real path, as in the hooks: Node gives the main module its real path, so a start through a
+// junction or symlink would otherwise skip main() and exit 0 without a word.
+const invokedDirectly = (() => {
+  if (!process.argv[1]) return false;
+  let a, b;
+  try { a = fs.realpathSync(path.resolve(process.argv[1])); b = fs.realpathSync(SELF); } catch { return false; }
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+})();
+if (invokedDirectly) {
   try {
     console.log(main());
   } catch (error) {
