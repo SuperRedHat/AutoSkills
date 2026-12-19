@@ -12,8 +12,13 @@
 //   - a push written into a script file and then run: bash push.sh, ./push.ps1, pwsh -File push.ps1;
 //   - Invoke-Expression / iex with the command as a string;
 //   - powershell -EncodedCommand <base64>;
-//   - commands built at run time: $g = 'git'; & $g push, git $(echo push), aliases defined outside the
-//     command (git config alias.p push, then git p);
+//   - commands built at run time: $g = 'git'; & $g push, git $(echo push), eval "$cmd" and eval "$(make-cmd)"
+//     (eval of text that is written out is read), aliases defined outside the command (git config alias.p push,
+//     then git p);
+//   - programs that start another program and are not among the guard's wrappers: stdbuf, setsid, script -c,
+//     busybox sh -c, cmd /c call;
+//   - typographic quotes in PowerShell text (U+2018, U+2019, U+201A, U+201C, U+201D, U+201E), which Windows
+//     PowerShell 5.1 reads as quote characters and the guard as ordinary ones;
 //   - $( ) and backtick substitutions inside an unquoted bash here-doc (<<EOF), and $( ) inside a
 //     PowerShell @"..."@ here-string (a backtick there is only PowerShell's escape character): the shell
 //     runs them, the guard reads the body as data (pushurl = no_push is the backstop);
@@ -161,6 +166,10 @@ describe('rule 1, Bash form', () => {
       'echo origin | xargs git push',
       '\\git push',
       "g'i't push",
+      // winpty starts the program it is given, like nohup.
+      'winpty git push',
+      'winpty -Xallow-non-tty git push origin main',
+      'winpty -- git.exe push',
     ], PUSH);
   });
 
@@ -187,6 +196,21 @@ describe('rule 1, Bash form', () => {
       'cmd.exe /C git push origin main',
       'powershell -NoProfile -Command "git push"',
       "pwsh -c '& git push'",
+      // Git Bash writes the switch of cmd with two slashes.
+      'cmd //c "git push"',
+      'cmd.exe //C git push origin main',
+      'cmd //s //c "git push"',
+      'cmd //k "git push"',
+      // eval joins its words and reads them as a command line once more.
+      'eval "git push"',
+      "eval 'cd demo && git push origin main'",
+      'eval git push',
+      'eval -- "git push"',
+      'command eval "git push"',
+      'bash -c \'eval "git push"\'',
+      'eval "eval \\"git push\\""',
+      'eval git commit -m "docs: a; git push"',
+      'winpty bash -c "git push"',
     ], PUSH);
   });
 
@@ -244,6 +268,11 @@ describe('rule 1, Bash form', () => {
       'npm --registry https://registry.example.com publish',
       'npm.cmd publish --tag next',
       'npm run build && npm publish',
+      'cmd //c "npm publish"',
+      'eval "npm publish"',
+      'winpty npm publish',
+      'eval "gh release create v9"',
+      'cmd //c "gh pr create --fill"',
     ], PUSH);
   });
 
@@ -291,6 +320,28 @@ describe('rule 1, Bash form', () => {
       'npm pack',
       'npm run publish-docs',
       '',
+      // The same wrappers around something else.
+      'cmd //c "git status"',
+      'cmd //c "echo git push"',
+      'cmd //c dir',
+      'cmd //c "npm run build"',
+      'cmd //c "git commit -m \\"docs: git push\\""',
+      'eval "$(ssh-agent -s)"',
+      'eval "$(ssh-agent -s)" && ssh-add ~/.ssh/id_ed25519',
+      'eval `ssh-agent -s`',
+      'eval "$(conda shell.bash hook)" && conda activate demo',
+      'eval "$(pyenv init -)"',
+      'eval "echo git push"',
+      'eval "git status"',
+      'eval "git commit -m \\"docs: why git push is blocked\\""',
+      'eval',
+      'winpty python',
+      'winpty docker run -it demo bash',
+      'winpty git status',
+      'winpty --version',
+      // A no-break space is part of the word in bash: this is no git push there (the command is not found).
+      'git\u00a0push',
+      'git\u3000push',
     ], 'allow');
   });
 
@@ -367,6 +418,18 @@ describe('rule 1, PowerShell form', () => {
       'powershell git push',
       'cmd /c git push',
       'bash -lc "git push"',
+      // PowerShell ends a word at a no-break space and the other Unicode blanks, as at a space.
+      'git\u00a0push',
+      'git push\u00a0origin main',
+      'git\u00a0-C\u00a0../demo\u00a0push',
+      '&\u00a0git push',
+      'git\u3000push',
+      'git\u2028push',
+      'git\u0085push',
+      'git\u2003push',
+      'git\u202fpush\u205forigin',
+      'git\u1680push',
+      'cmd //c git push',
     ], PUSH);
   });
 
@@ -384,6 +447,8 @@ describe('rule 1, PowerShell form', () => {
       'npm publish',
       '& npm.cmd publish --tag next',
       'npm run build; npm publish',
+      'npm\u00a0publish',
+      'gh\u00a0release\u00a0create v9',
     ], PUSH);
   });
 
@@ -410,6 +475,17 @@ describe('rule 1, PowerShell form', () => {
       'npm run build',
       'Get-ChildItem -Recurse | Where-Object { $_.Name -like "*push*" }',
       '$h = @{ name = "push" }; $h.name',
+      // Blanks that end a word do not make a push out of something else; inside quotes they are text.
+      'git\u00a0status',
+      "Write-Output 'git\u00a0push'",
+      'git commit -m "a\u00a0b: git push"',
+      'Write-Output git\u00a0push',
+      'Get-ChildItem\u00a0-Recurse',
+      "@'\ngit\u00a0push\n'@ | Set-Content x.txt",
+      // These do not end a word in PowerShell either: one word, no git push.
+      'git\u200bpush',
+      'git\u180epush',
+      'git\u00adpush',
     ], 'allow');
   });
 });
@@ -423,8 +499,13 @@ describe('rule 1, Codex input', () => {
       'powershell -NoProfile -Command "git push origin main"',
       'gh pr create --fill',
       'npm publish',
+      'cmd //c "git push"',
+      'eval "git push"',
+      'winpty git push',
+      'git\u00a0push',
     ], 'deny');
-    expectAll((c) => codexDecision(c), ['git status', 'gh pr view 12', 'gh api repos/acme/demo/pulls', "Write-Output 'git push'"], 'allow');
+    expectAll((c) => codexDecision(c), ['git status', 'gh pr view 12', 'gh api repos/acme/demo/pulls', "Write-Output 'git push'",
+      'cmd //c "git status"', 'eval "$(ssh-agent -s)"', 'winpty python', 'git\u00a0status'], 'allow');
   });
 
   test('an argv command is one command; wrapped shells are unwrapped', () => {
@@ -814,6 +895,10 @@ describe('known gaps (ADR-006 §4 residual risks, allowed on purpose)', () => {
       './push.sh',
       'git $(echo push)',
       'g=git; $g push',
+      // eval is read when its text is written out; text that exists only at run time is not.
+      'c="git push"; eval "$c"',
+      'eval "$(echo git push)"',
+      'eval "$cmd"',
     ], 'allow');
     expectAll((c) => decision('PowerShell', c), [
       './push.ps1',
@@ -823,7 +908,14 @@ describe('known gaps (ADR-006 §4 residual risks, allowed on purpose)', () => {
       `powershell -EncodedCommand ${encoded}`,
       "$g = 'git'; & $g push",
       'git p',
+      // Windows PowerShell 5.1 reads typographic quotes as quotes; the guard reads them as ordinary characters.
+      'git \u2018push\u2019',
+      'git \u201cpush\u201d origin main',
+      '& \u2018git\u2019 push',
+      'cmd /c "call git push"',
     ], 'allow');
+    // Programs that start another program and are not among the wrappers the guard knows.
+    expectAll((c) => decision('Bash', c), ['stdbuf -oL git push', 'setsid git push', 'busybox sh -c "git push"', 'script -qc "git push" /dev/null', 'cmd //c "call git push"'], 'allow');
   });
 
   test('substitutions in unquoted here-doc and @"..."@ here-string bodies are not seen', () => {
@@ -1127,6 +1219,7 @@ describe('hook contract (spawned guard)', () => {
       ['Bash: unterminated double quote', claudeInput('Bash', 'git push "origin')],
       ['Bash: unterminated single quote', claudeInput('Bash', "git commit -m 'wip")],
       ['Bash: unterminated $(', claudeInput('Bash', 'echo $(git status')],
+      ['Bash: eval of text with an open quote', claudeInput('Bash', 'eval "echo it\'s"')],
       ['PowerShell: unterminated quote', claudeInput('PowerShell', "git push 'origin")],
       ['PowerShell: unterminated here-string', claudeInput('PowerShell', 'git commit -m @"\nmessage')],
       ['PowerShell: unterminated block comment', claudeInput('PowerShell', '<# note git status')],

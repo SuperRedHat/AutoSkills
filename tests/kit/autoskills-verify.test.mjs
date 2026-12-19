@@ -366,6 +366,9 @@ describe('the guard reads every command before any of them runs', () => {
     'gh pr create --fill',
     'npm publish',
     'bash -c "git push"',
+    'cmd //c "git push"',
+    'eval "git push"',
+    'winpty git push',
     'node pass.mjs && git push',
     'git clean -fdx',
     'echo "an open quote',
@@ -386,6 +389,10 @@ describe('the guard reads every command before any of them runs', () => {
     assert.match(guardFindings(['git clean -fdx'], 'bash')[0].why, /git clean that removes ignored files/);
     assert.match(guardFindings(['echo "an open quote'], 'bash')[0].why, /the guard cannot read it/);
     assert.deepEqual(guardFindings(['git push; echo done'], 'powershell').map((f) => f.n), [1]);
+    // A no-break space ends a word in PowerShell, not in bash: the command is read in the shell it will run in.
+    assert.deepEqual(guardFindings(['node pass.mjs', 'git\u00a0push origin main'], 'powershell').map((f) => f.n), [2]);
+    assert.deepEqual(guardFindings(['node pass.mjs', 'git\u00a0push origin main'], 'bash'), []);
+    assert.deepEqual(guardFindings(['eval "$(ssh-agent -s)"', 'winpty python', 'cmd //c "git status"'], 'bash'), []);
     assert.match(guardFindings(['node scripts/deploy-kit.mjs --apply'], 'bash')[0].why, /deploys the kit to the user level .* the owner runs it in a plain terminal/);
   });
 
