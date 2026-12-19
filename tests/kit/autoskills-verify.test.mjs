@@ -7,11 +7,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { main } from '../../scripts/autoskills.mjs';
 import { stateDir } from '../../scripts/lib/ledger-read.mjs';
 import { runsDir, settingsFile } from '../../scripts/lib/run-paths.mjs';
-import { shellSpec } from '../../scripts/lib/run/verify.mjs';
+import { shellSpec, runOne } from '../../scripts/lib/run/verify.mjs';
 import { verifyWith, snapshotOf, guardFindings, kitDeploy, readRecords } from '../../scripts/lib/verify/cli.mjs';
 
 const WIN = process.platform === 'win32';
@@ -278,6 +279,41 @@ describe('a pass', () => {
     assert.equal((await verify([p.proj, '--task', 'T1', '--label', 'main'], clock)).code, 0);
     assert.equal(p.index('T1').split('\n').filter((l) => l.startsWith('[')).length, 2, 'the index is appended to');
   });
+
+  test('the folder of a pass is taken by creating it: one that appears after a look is not written into', async (t) => {
+    const p = project([T('T1', ['node trace.mjs x'])]);
+    const dir = path.join(p.taskDir('T1'), 'race');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'theirs.txt'), 'the pass that got here first\n');
+    // Another pass makes the folder between a look and the first write: to a look, it is not there yet.
+    const real = fs.existsSync;
+    t.mock.method(fs, 'existsSync', (file) => (path.resolve(String(file)) === dir ? false : real(file)));
+    const r = await verify([p.proj, '--task', 'T1', '--label', 'race'], clock);
+    t.mock.restoreAll();
+    assert.equal(r.code, 2, r.out + r.err);
+    assert.match(r.err, /the label race was used for T1 already .* evidence is never written over/);
+    assert.deepEqual(fs.readdirSync(dir), ['theirs.txt']);
+    assert.deepEqual(fs.readdirSync(p.taskDir('T1')), ['race'], 'no index either');
+    assert.deepEqual(p.trace(), []);
+  });
+
+  test('two passes started together with one label: one gets the folder, the other exits 2 and runs nothing', async () => {
+    const p = project([T('T1', ['node trace.mjs x'])]);
+    const entry = fileURLToPath(new URL('../../scripts/autoskills.mjs', import.meta.url));
+    const start = () => new Promise((resolve) => {
+      const child = spawn(process.execPath, [entry, 'verify', p.proj, '--task', 'T1', '--label', 'same'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      let err = '';
+      child.stderr.on('data', (b) => { err += b; });
+      child.stdout.resume();
+      child.on('close', (code) => resolve({ code, err }));
+    });
+    const ended = (await Promise.all([start(), start()])).sort((a, b) => a.code - b.code);
+    assert.deepEqual(ended.map((e) => e.code), [0, 2], ended.map((e) => e.err).join('\n'));
+    assert.match(ended[1].err, /the label same was used for T1 already/);
+    assert.equal(p.trace().length, 1, 'the command ran once');
+    assert.deepEqual(fs.readdirSync(path.join(p.taskDir('T1'), 'same')).sort(), ['1.log', 'record.json']);
+    assert.equal(p.index('T1').split('\n').filter((l) => l.startsWith('[')).length, 1);
+  });
 });
 
 describe('nothing to verify is not a pass', () => {
@@ -308,8 +344,9 @@ describe('nothing to verify is not a pass', () => {
     assert.match(broken.err, /tasks\.json/);
     assert.equal((await verify([path.join(bare.dir, 'gone'), '--task', 'T1'], clock)).code, 1);
 
-    const dots = project([T('..', ['node trace.mjs x']), T('.', ['node trace.mjs x'])]);
-    for (const id of ['..', '.', '']) {
+    // An id of dots, a name Windows keeps for a device, and a name that ends in a dot or a space.
+    const dots = project([T('..', ['node trace.mjs x']), T('.', ['node trace.mjs x']), T('nul', ['node trace.mjs x']), T('v1.', ['node trace.mjs x'])]);
+    for (const id of ['..', '.', '', 'nul', 'NUL', 'con', 'CON.txt', 'aux', 'prn', 'com1', 'lpt9.log', 'v1.', 'a:b.', 'T1 ']) {
       const r = await verify([dots.proj, '--task', id, '--label', 'l'], clock);
       assert.equal(r.code, 1, JSON.stringify(id));
       assert.match(r.err, /cannot name an evidence folder/);
@@ -406,6 +443,73 @@ describe('the guard reads every command before any of them runs', () => {
     assert.deepEqual(guardFindings(['git push', 'node scripts/deploy-kit.mjs --apply', 'git push && node scripts/deploy-kit.mjs --apply'], 'bash').map((f) => [f.n, f.kit]), [[1, false], [2, true], [3, false]]);
     assert.deepEqual(guardFindings(['node pass.mjs', 'node scripts/install.mjs'], 'bash', other.proj), []);
     assert.deepEqual(guardFindings(['node pass.mjs', 'node scripts/install.mjs'], 'bash'), []);
+  });
+
+  test('a --dry-run in one group of a command does not cover a call in another; a PowerShell switch with a value is a read only when it is on', async () => {
+    const kit = project([
+      T('T1', ['node trace.mjs early', 'echo "$(node scripts/install.mjs --dry-run)" "$(node scripts/install.mjs)"']),
+      T('T2', ['node trace.mjs early', '.\\scripts\\bootstrap.ps1 -DryRun:$false']),
+      T('T3', ['node trace.mjs early', 'if ($x) { node scripts/install.mjs --dry-run } else { node scripts/install.mjs }']),
+    ]);
+    for (const f of ['scripts/deploy-kit.mjs', 'scripts/install.mjs', 'hooks/guard.mjs']) {
+      fs.mkdirSync(path.dirname(path.join(kit.proj, f)), { recursive: true });
+      fs.writeFileSync(path.join(kit.proj, f), '// synthetic\n');
+    }
+    // Each is one part between ; & | and line ends, and holds a --dry-run: read that way alone, all of them start.
+    for (const c of [
+      'if ($x) { node scripts/install.mjs --dry-run } else { node scripts/install.mjs }',
+      'echo "$(node scripts/install.mjs --dry-run)" "$(node scripts/install.mjs)"',
+      'x=`node scripts/install.mjs --dry-run` y=`node scripts/install.mjs`',
+      'node scripts/install.mjs --dry-run $(node scripts/install.mjs)',
+      'if ($x) { node scripts/install.mjs --help } else { node scripts/install.mjs --allow-running }',
+    ]) assert.match(kitDeploy(c, kit.proj) ?? '', /installs the kit/, c);
+    const off = /bootstrap without --dry-run/;
+    for (const [c, why] of [
+      ['if ($x) { .\\scripts\\bootstrap.ps1 -DryRun } else { .\\scripts\\bootstrap.ps1 }', off],
+      ['echo "$(bash scripts/bootstrap.sh --dry-run)" "$(bash scripts/bootstrap.sh)"', off],
+      ['if ($x) { node scripts/set-pushurl.mjs --revert log.json --dry-run } else { node scripts/set-pushurl.mjs --revert log.json }', /set-pushurl\.mjs --apply or --revert/],
+      // A switch that is given a value is on only for $true or 1.
+      ['.\\scripts\\bootstrap.ps1 -DryRun:$false', off], ['powershell -File scripts/bootstrap.ps1 -DryRun:$False -Force', off],
+      ['powershell -File scripts/bootstrap.ps1 -DryRun:0', off], ['powershell -File scripts/bootstrap.ps1 -DryRun:10', off],
+      ['powershell -File scripts/bootstrap.ps1 -DryRun:$trueish', off], ['powershell -File scripts/bootstrap.ps1 -DryRun:$(Get-Flag)', off],
+      ['powershell -File scripts/bootstrap.ps1 -DryRun: $true', off], ['powershell -File scripts/bootstrap.ps1 -DryRun:', off],
+      ['powershell -File scripts/bootstrap.ps1 -Help:$false', off], ['& { .\\scripts\\bootstrap.ps1 -DryRun:$false }', off],
+    ]) {
+      assert.match(kitDeploy(c, kit.proj) ?? '', why, c);
+      assert.equal(kitDeploy(c, null), null, c);
+    }
+    // A read stays a read: one command, with or without a group around it.
+    for (const c of ['powershell -File scripts/bootstrap.ps1 -DryRun:$true', 'powershell -File scripts/bootstrap.ps1 -DryRun:1 -Force', '.\\scripts\\bootstrap.ps1 -dryrun:$TRUE',
+      '& { .\\scripts\\bootstrap.ps1 -DryRun }', '(bash scripts/bootstrap.sh --dry-run)', '(node scripts/install.mjs --dry-run)',
+      'if (Test-Path x) { node scripts/install.mjs --dry-run }', 'node scripts/install.mjs --dry-run $(date)',
+      'if ($x) { node scripts/deploy-kit.mjs --dry-run --expect-clean }', 'node scripts/deploy-kit.mjs --dry-run --expect-clean',
+      'if ($x) { node scripts/restore.mjs --backup b } else { node scripts/set-pushurl.mjs --root r --dry-run }']) {
+      assert.equal(kitDeploy(c, kit.proj), null, c);
+    }
+    // Nothing the first reading stops gets through: the flag that makes a call a write may stand after a group.
+    for (const [c, why] of [
+      ['node scripts/restore.mjs --backup $(cat name.txt) --apply', /restore\.mjs --apply/],
+      ['node scripts/set-pushurl.mjs --root $(pwd) --apply', /set-pushurl\.mjs --apply or --revert/],
+      ['foreach ($d in $all) { node scripts/restore.mjs --backup $d --apply }', /restore\.mjs --apply/],
+      ['if ($x) { node scripts/deploy-kit.mjs --dry-run } else { node scripts/deploy-kit.mjs --apply }', /deploys the kit/],
+    ]) assert.match(kitDeploy(c, kit.proj) ?? '', why, c);
+    // It errs towards stopping: a read whose --dry-run stands after a group is stopped, and the session runs it.
+    assert.match(kitDeploy('node scripts/install.mjs --root $(pwd) --dry-run', kit.proj) ?? '', /installs the kit/);
+
+    // Through the command: the whole pass is stopped before its first command, in the shell the commands are for.
+    const before = files(kit.proj);
+    const grouped = await verify([kit.proj, '--task', 'T1', '--shell', 'bash', '--label', 'dev1'], clock);
+    assert.equal(grouped.code, 3, grouped.out + grouped.err);
+    assert.equal(grouped.out, '');
+    assert.ok(grouped.err.includes('\n  2 echo "$(node scripts/install.mjs --dry-run)" "$(node scripts/install.mjs)"\n    it installs the kit to the user level'), grouped.err);
+    const switched = await verify([kit.proj, '--task', 'T2', '--shell', 'powershell', '--label', 'dev1'], clock);
+    assert.equal(switched.code, 3, switched.out + switched.err);
+    assert.ok(switched.err.includes('\n  2 .\\scripts\\bootstrap.ps1 -DryRun:$false\n    it writes the user level or other repositories (bootstrap without --dry-run)'), switched.err);
+    const braces = await verify([kit.proj, '--task', 'T3', '--shell', 'powershell', '--label', 'dev1'], clock);
+    assert.equal(braces.code, 3, braces.out + braces.err);
+    assert.ok(braces.err.includes(' else { node scripts/install.mjs }\n    it installs the kit to the user level'), braces.err);
+    assert.deepEqual(kit.trace(), []);
+    assert.deepEqual(files(kit.proj), before);
   });
 
   test('install.mjs is stopped when the commands would run in a checkout of the kit, wherever the ledger is', async () => {
@@ -526,9 +630,12 @@ describe('whether a pass still stands', () => {
     assert.equal(stands.code, 0, stands.out);
     assert.match(stands.out, /^stands: the pass dev1 of 2026-12-14T08:00:00\.000Z \(commit [0-9a-f]{40}\) is for the checkout as it is now \(files git ignores are not compared\); 2 command\(s\), index /);
     assert.equal(p.trace().length, traced, '--check runs nothing');
+    assert.match(stands.out, /verification\.log; note: 1 changed or untracked file\(s\) are not in commit [0-9a-f]{40}\n$/, 'the verified change is not committed yet');
 
     gitIn(p.proj, 'commit', '-q', '-am', 'feat: the verified change');
-    assert.equal((await check()).code, 0, 'a commit of the same content keeps the evidence');
+    const committed = await check();
+    assert.equal(committed.code, 0, 'a commit of the same content keeps the evidence');
+    assert.match(committed.out, /verification\.log\n$/, 'nothing is left out of the commit, so nothing is added to the line');
 
     fs.writeFileSync(path.join(p.proj, 'data.txt'), 'another change\n');
     const edited = await check();
@@ -652,6 +759,114 @@ describe('whether a pass still stands', () => {
     assert.equal((await verify([p.proj, '--task', 'T1', '--check'], clock)).code, 0, 'the files it started with are back');
   });
 
+  test('--check: a pass that stands says how many files a commit made now leaves out; the exit code is 0 all the same', async () => {
+    const p = project([T('T1', ['node pass.mjs'])]);
+    const check = () => verify([p.proj, '--task', 'T1', '--check'], clock);
+    fs.writeFileSync(path.join(p.proj, 'data.txt'), 'part one\n');
+    fs.writeFileSync(path.join(p.proj, 'new.txt'), 'part two\n');
+    assert.equal((await verify([p.proj, '--task', 'T1', '--label', 'a'], clock)).code, 0);
+    assert.match((await check()).out, /; note: 2 changed or untracked file\(s\) are not in commit [0-9a-f]{40}\n$/);
+    // Half of what was verified is committed: the content is the same, so the pass stands, and the line says what is missing.
+    gitIn(p.proj, 'commit', '-q', '-m', 'feat: part one only', '--', 'data.txt');
+    const half = await check();
+    assert.equal(half.code, 0, half.out);
+    assert.match(half.out, /^stands: the pass a /);
+    assert.ok(half.out.endsWith(`; note: 1 changed or untracked file(s) are not in commit ${gitIn(p.proj, 'rev-parse', 'HEAD')}\n`), half.out);
+    gitIn(p.proj, 'add', 'new.txt');
+    gitIn(p.proj, 'commit', '-q', '-m', 'feat: part two');
+    const whole = await check();
+    assert.equal(whole.code, 0);
+    assert.doesNotMatch(whole.out, /note:/);
+  });
+
+  const ownRepo = (dir) => {
+    fs.mkdirSync(dir);
+    gitIn(dir, 'init', '-q');
+    gitIn(dir, 'config', 'user.name', 'test');
+    gitIn(dir, 'config', 'user.email', 'noreply@example.invalid');
+    gitIn(dir, 'config', 'commit.gpgsign', 'false');
+    fs.writeFileSync(path.join(dir, 'n.txt'), 'one\n');
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, 'commit', '-q', '-m', 'init');
+  };
+  const later = (seconds) => ({ now: () => new Date(AT.getTime() + seconds * 1000) });
+  const NOT_READ = 'the checkout holds changed or untracked paths whose content is not read (a submodule, a folder with a repository of its own, a link or a name with a line break)';
+
+  test('a folder with a repository of its own is one entry to git: the pass names it and --check never says that it stands', async () => {
+    const p = project([T('T1', ['node pass.mjs'])]);
+    const nested = path.join(p.proj, 'nested');
+    ownRepo(nested);
+    const a = snapshotOf(p.proj);
+    assert.deepEqual([a.unseen, a.unseen_count, a.dirty], [['nested/'], 1, 1]);
+    // What this is about: a change inside it leaves the fingerprint as it was.
+    fs.writeFileSync(path.join(nested, 'n.txt'), 'two\n');
+    assert.equal(snapshotOf(p.proj).fingerprint, a.fingerprint);
+
+    const pass = await verify([p.proj, '--task', 'T1', '--label', 'a'], clock);
+    assert.equal(pass.code, 0, pass.out + pass.err);
+    assert.ok(pass.out.includes(`\n  note: ${NOT_READ}: nested/; --check will not say that this pass stands\n  result: passed, 1 of 1 command(s) exited 0\n`), pass.out);
+    assert.ok(p.index('T1').includes('nested/; --check will not say that this pass stands\n'));
+    assert.deepEqual([p.record('T1', 'a').unseen, p.record('T1', 'a').unseen_count], [['nested/'], 1]);
+    const blind = await verify([p.proj, '--task', 'T1', '--check'], clock);
+    assert.equal(blind.code, 1);
+    assert.equal(blind.out, `stale: the pass a of 2026-12-14T08:00:00.000Z (commit ${a.commit}) cannot be said to stand: ${NOT_READ} (nested/); commit or remove them and run the commands again\n`);
+
+    // Without the folder a new pass stands as before, and its record has no such list.
+    fs.rmSync(nested, { recursive: true, force: true });
+    assert.equal((await verify([p.proj, '--task', 'T1', '--label', 'b'], later(1))).code, 0);
+    assert.deepEqual(Object.keys(p.record('T1', 'b')).filter((k) => k.startsWith('unseen')), []);
+    const clean = await verify([p.proj, '--task', 'T1', '--check'], clock);
+    assert.equal(clean.code, 0, clean.out);
+    assert.match(clean.out, /^stands: the pass b /);
+    // The folder comes after the pass: the checkout is not the one that was verified.
+    ownRepo(nested);
+    assert.equal((await verify([p.proj, '--task', 'T1', '--check'], clock)).code, 1);
+  });
+
+  test('a submodule with changes inside is not read either; one that is clean is compared by the commit it points at', async () => {
+    const p = project([T('T1', ['node pass.mjs'])]);
+    const lib = project(null);
+    gitIn(p.proj, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib.proj.split(path.sep).join('/'), 'sub');
+    gitIn(p.proj, 'commit', '-q', '-m', 'chore: add the submodule');
+    assert.deepEqual(Object.keys(snapshotOf(p.proj)).sort(), ['commit', 'dirty', 'fingerprint']);
+    assert.equal((await verify([p.proj, '--task', 'T1', '--label', 'clean'], clock)).code, 0);
+    assert.equal((await verify([p.proj, '--task', 'T1', '--check'], clock)).code, 0);
+
+    fs.writeFileSync(path.join(p.proj, 'sub', 'data.txt'), 'changed inside the submodule\n');
+    const first = snapshotOf(p.proj);
+    assert.deepEqual(first.unseen, ['sub']);
+    const stale = await verify([p.proj, '--task', 'T1', '--check'], clock);
+    assert.equal(stale.code, 1, 'the pass was taken with the submodule clean');
+    const pass = await verify([p.proj, '--task', 'T1', '--label', 'dirty'], later(1));
+    assert.equal(pass.code, 0, pass.out + pass.err);
+    fs.writeFileSync(path.join(p.proj, 'sub', 'data.txt'), 'changed again after the pass\n');
+    assert.equal(snapshotOf(p.proj).fingerprint, first.fingerprint, 'the second change does not show in the fingerprint');
+    const blind = await verify([p.proj, '--task', 'T1', '--check'], clock);
+    assert.equal(blind.code, 1);
+    assert.match(blind.out, /^stale: the pass dirty .* cannot be said to stand: .* \(sub\); commit or remove them/);
+  });
+
+  test('a link that git lists as changed is not read either', async (t) => {
+    const p = project([T('T1', ['node pass.mjs'])]);
+    const link = path.join(p.proj, 'link.txt');
+    try {
+      fs.symlinkSync('data.txt', link);
+    } catch {
+      // This account may not make links (Windows without the right): an untracked file that lstat reports as a link.
+      fs.writeFileSync(link, 'stands in for a link\n');
+      const real = fs.lstatSync;
+      t.mock.method(fs, 'lstatSync', (file, ...rest) => {
+        const st = real(file, ...rest);
+        return path.resolve(String(file)) === link ? { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true } : st;
+      });
+    }
+    assert.deepEqual(snapshotOf(p.proj).unseen, ['link.txt']);
+    assert.equal((await verify([p.proj, '--task', 'T1', '--label', 'a'], clock)).code, 0);
+    const r = await verify([p.proj, '--task', 'T1', '--check'], clock);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /cannot be said to stand: .* \(link\.txt\); commit or remove them/);
+  });
+
   test('--check: a checkout git cannot compare never stands', async () => {
     const p = project([T('T1', ['node pass.mjs'])], { git: false });
     assert.equal((await verify([p.proj, '--task', 'T1', '--label', 'a'], clock)).code, 0);
@@ -680,6 +895,16 @@ describe('the command line', () => {
       [[p.proj, '--name', '../up', '--cmd', 'x'], /--name takes letters, digits/],
       [[p.proj, '--task', 'T1', '--label', 'a/b'], /--label takes letters, digits/],
       [[p.proj, '--task', 'T1', '--label', '..'], /--label takes letters, digits/],
+      [[p.proj, '--name', 'nul', '--cmd', 'x'], /--name takes letters, digits, \. _ - \(at most 64\), not a Windows device name .* and no dot at the end, got "nul"/],
+      [[p.proj, '--name', 'COM1.log', '--cmd', 'x'], /--name takes letters, digits/],
+      [[p.proj, '--name', 'v1.', '--cmd', 'x'], /--name takes letters, digits/],
+      [[p.proj, '--name', 'nul', '--check'], /--name takes letters, digits/],
+      [[p.proj, '--task', 'T1', '--label', 'CON'], /--label takes letters, digits, \. _ - \(at most 64\), not a Windows device name .* and no dot at the end, got "CON"/],
+      [[p.proj, '--task', 'T1', '--label', 'aux.txt'], /--label takes letters, digits/],
+      [[p.proj, '--task', 'T1', '--label', 'prn'], /--label takes letters, digits/],
+      [[p.proj, '--task', 'T1', '--label', 'lpt0'], /--label takes letters, digits/],
+      [[p.proj, '--task', 'T1', '--label', 'a..'], /--label takes letters, digits/],
+      [[p.proj, '--task', 'T1', '--label', 'a '], /--label takes letters, digits/],
       [[p.proj, '--task', 'T1', '--label', 'verification.log'], /--label cannot be verification\.log: the index of the task has that name/],
       [[p.proj, '--task', 'T1', '--label', 'Verification.LOG'], /--label cannot be verification\.log/],
       [[p.proj, '--task', 'T1', '--shell', 'zsh'], /--shell is powershell or bash/],
@@ -702,9 +927,106 @@ describe('the command line', () => {
     const p = project([T('a/b:c', ['node pass.mjs'])]);
     assert.equal((await verify([p.proj, '--task', 'a/b:c', '--label', 'l'], clock)).code, 0);
     assert.ok(fs.existsSync(path.join(runsDir(p.proj), 'a_b_c', 'l', 'record.json')));
+    // Names that only look like the ones Windows keeps are fine.
+    for (const label of ['com10', 'console', 'nullable', 'v1.0', 'aux-1', 'lpt']) {
+      assert.equal((await verify([p.proj, '--task', 'a/b:c', '--label', label], clock)).code, 0, label);
+    }
+    assert.equal((await verify([p.proj, '--name', 'con1', '--cmd', 'node pass.mjs', '--label', 'l'], clock)).code, 0);
     fs.writeFileSync(settingsFile(p.proj), JSON.stringify({ verify_shell: 'zsh' }));
     const r = await verify([p.proj, '--task', 'a/b:c'], clock);
     assert.equal(r.code, 1);
     assert.match(r.err, /verify_shell must be one of powershell, bash/);
+  });
+});
+
+describe('a command that leaves a process holding its output', () => {
+  // leave.mjs starts a process that inherits the output pipes and lives for 30 s, writes both process ids, and then
+  // ends with the exit code it was given, or stays ("hold"). detached: without it Windows ends that process together
+  // with the one that started it, and nothing would hold the pipes.
+  const LEAVE = [
+    "import { spawn } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "const kept = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', detached: true, windowsHide: true });",
+    "fs.writeFileSync(process.argv[2], `${kept.pid} ${process.pid}`);",
+    'kept.unref();',
+    "console.log('the command itself is done');",
+    "if (process.argv[3] === 'hold') setTimeout(() => {}, 30000);",
+    'else process.exitCode = Number(process.argv[3]);',
+    '',
+  ].join('\n');
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const pidsOf = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(' ').map(Number) : []);
+  const endAll = (file) => { for (const pid of pidsOf(file)) { try { process.kill(pid); } catch { /* gone */ } } };
+  function leave() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autoskills-verify-'));
+    temps.push(dir);
+    fs.writeFileSync(path.join(dir, 'leave.mjs'), LEAVE);
+    const pids = path.join(dir, 'pids.txt');
+    return {
+      dir, pids, log: path.join(dir, 'out.log'),
+      run: (mode, more) => runOne({
+        spec: { cmd: process.execPath, argv: [path.join(dir, 'leave.mjs'), pids, mode] }, cwd: dir, env: process.env,
+        logFile: path.join(dir, 'out.log'), command: 'leave', tag: 't', graceMs: 200, ...more,
+      }),
+    };
+  }
+
+  for (const code of [0, 7]) {
+    test(`the shell has ended with ${code}: the call returns with that exit code, long before the timeout`, async () => {
+      const l = leave();
+      try {
+        const r = await l.run(String(code), { timeoutMs: 20000 });
+        assert.deepEqual({ ...r, ms: null }, { exit_code: code, ms: null, timed_out: false, error: null });
+        assert.ok(r.ms < 15000, `returned after ${r.ms} ms`);
+        assert.equal(alive(pidsOf(l.pids)[0]), true, 'the process it left is still there: the pipes were held when the call returned');
+        const log = fs.readFileSync(l.log, 'utf8');
+        assert.ok(log.startsWith('$ leave\nthe command itself is done\n'), log);
+        assert.ok(log.endsWith(`\n[t] exit ${code}\n[t] a process the command started still held its output 200 ms after the shell ended; the log stops here\n`), log);
+      } finally {
+        endAll(l.pids);
+      }
+    });
+  }
+
+  test('the shell is still running at the timeout: no exit code, timed out, and the call returns', async () => {
+    const l = leave();
+    try {
+      const r = await l.run('hold', { timeoutMs: 2000 });
+      assert.deepEqual({ ...r, ms: null }, { exit_code: null, ms: null, timed_out: true, error: null });
+      assert.ok(r.ms < 15000, `returned after ${r.ms} ms`);
+      assert.match(fs.readFileSync(l.log, 'utf8'), /\n\[t\] ended after 2 s without finishing\n/);
+      assert.equal(alive(pidsOf(l.pids)[1]), false, 'the shell was ended');
+    } finally {
+      endAll(l.pids);
+    }
+  });
+
+  test('a shell that outlives the kill does not keep the call either: timed out, and the log says so', async () => {
+    const l = leave();
+    try {
+      const r = await l.run('hold', { timeoutMs: 1000, kill: () => {} });
+      assert.deepEqual({ ...r, ms: null }, { exit_code: null, ms: null, timed_out: true, error: null });
+      assert.ok(r.ms < 15000, `returned after ${r.ms} ms`);
+      assert.ok(fs.readFileSync(l.log, 'utf8').endsWith('\n[t] ended after 1 s without finishing\n[t] the shell did not end when it was killed; the log stops here\n'));
+    } finally {
+      endAll(l.pids);
+    }
+  });
+
+  test('through the command: the pass goes through with the exit code of the command, and the log says what was let go', async () => {
+    const p = project(null);
+    fs.writeFileSync(path.join(p.proj, 'leave.mjs'), LEAVE);
+    const pids = path.join(p.dir, 'pids.txt');
+    try {
+      const r = await verify([p.proj, '--name', 'bg', '--cmd', 'node leave.mjs ../pids.txt 0', '--cmd', 'node trace.mjs after', '--shell', 'bash', '--label', 'a'], clock);
+      assert.equal(r.code, 0, r.out + r.err);
+      const rec = p.record('bg', 'a');
+      assert.deepEqual(rec.commands.map((c) => [c.status, c.exit_code]), [['passed', 0], ['passed', 0]]);
+      assert.ok(rec.commands[0].ms < 15000, `command 1 took ${rec.commands[0].ms} ms`);
+      assert.match(fs.readFileSync(path.join(p.taskDir('bg'), 'a', '1.log'), 'utf8'), /\n\[verify\] exit 0\n\[verify\] a process the command started still held its output 2000 ms after the shell ended; the log stops here\n$/);
+      assert.deepEqual(p.trace().map((l) => l[0]), ['after'], 'the next command ran');
+    } finally {
+      endAll(pids);
+    }
   });
 });

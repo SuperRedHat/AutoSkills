@@ -80,11 +80,21 @@ export function shellSpec(shell, command, env = process.env) {
   return { cmd: 'powershell.exe', argv: ['-NoProfile', '-NonInteractive', '-Command', command] };
 }
 
+/** How long the shell is given to end after it was killed at the timeout, before its output is let go anyway. */
+const KILL_WAIT_MS = 3000;
+
 /**
  * Run one command to its end, its output into logFile: {exit_code, ms, timed_out, error}. exit_code is null when the
  * command was ended at the timeout or could not start. `tag` names the caller in the notes the log ends with.
+ *
+ * The end of the command is the end of its shell, not of its output: a process the command left behind (`server &`,
+ * a build daemon) keeps the pipes open after the shell is gone. So once the shell has ended, its output gets graceMs
+ * to close; then the pipes are let go and the shell's own exit code stands. Without this the call would wait for
+ * that process, and at the timeout record a command that had exited 0 as one that never finished. At the timeout
+ * the tree of the shell is killed (on Windows taskkill /T, elsewhere the shell alone); a process that is no longer
+ * in that tree stays, and the call returns all the same. `kill` is how the tree is ended (open to tests).
  */
-export function runOne({ spec, cwd, env, timeoutMs, logFile, command, tag = 'driver' }) {
+export function runOne({ spec, cwd, env, timeoutMs, logFile, command, tag = 'driver', graceMs = 2000, kill = killTree }) {
   return new Promise((resolve) => {
     const started = Date.now();
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
@@ -98,18 +108,47 @@ export function runOne({ spec, cwd, env, timeoutMs, logFile, command, tag = 'dri
       return;
     }
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; killTree(child.pid); }, timeoutMs);
-    child.stdout.on('data', (b) => log.write(b));
-    child.stderr.on('data', (b) => log.write(b));
+    let exited = false;
+    let letGo = false;
     let done = false;
+    let timer = null;
+    let graceTimer = null;
     const finish = (code, error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      const tailNote = timedOut ? `\n[${tag}] ended after ${Math.round(timeoutMs / 1000)} s without finishing\n` : `\n[${tag}] exit ${code}\n`;
+      clearTimeout(graceTimer);
+      const held = !letGo ? ''
+        : exited ? `[${tag}] a process the command started still held its output ${graceMs} ms after the shell ended; the log stops here\n`
+          : `[${tag}] the shell did not end when it was killed; the log stops here\n`;
+      const tailNote = `${timedOut ? `\n[${tag}] ended after ${Math.round(timeoutMs / 1000)} s without finishing\n` : `\n[${tag}] exit ${code}\n`}${held}`;
       log.end(tailNote, () => resolve({ exit_code: timedOut ? null : code, ms: Date.now() - started, timed_out: timedOut, error: error || null }));
     };
+    // `close` waits for every holder of the pipes; this ends the wait for those that are not the shell.
+    const letGoOf = (code) => {
+      if (done) return;
+      letGo = true;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+      finish(code, null);
+    };
+    timer = setTimeout(() => {
+      timedOut = true;
+      kill(child.pid);
+      graceTimer = setTimeout(() => letGoOf(null), KILL_WAIT_MS + graceMs);
+    }, timeoutMs);
+    child.stdout.on('data', (b) => { if (!done) log.write(b); });
+    child.stderr.on('data', (b) => { if (!done) log.write(b); });
     child.on('error', (e) => finish(null, e.message));
+    child.on('exit', (code) => {
+      if (done) return;
+      exited = true;
+      // The shell ended in time: the timeout is not for what it left behind.
+      if (!timedOut) clearTimeout(timer);
+      clearTimeout(graceTimer);
+      graceTimer = setTimeout(() => letGoOf(code), graceMs);
+    });
     child.on('close', (code) => finish(code, null));
   });
 }
