@@ -8,7 +8,12 @@
 //      nodejs.org (or taken from --node-zip), its SHA-256 checked against the hash pinned below (the same as
 //      scripts/bootstrap.ps1) before anything is extracted, and unpacked with Windows' own tar.exe
 //      (Expand-Archive when tar fails). A mismatch deletes the download and stops with exit 1. A network
-//      error or an HTTP 5xx answer is tried again (3 tries in all, 3 s and 8 s apart); the hash check is the same.
+//      error or an HTTP 5xx, 408 or 429 answer is tried again (3 tries in all, 3 s and 8 s apart); any other
+//      4xx answer stops at once and the message does not say to run again; the hash check is the same.
+//      Before any of that the place the portable Node would get is checked: deploy-kit writes that path as
+//      the first word of the Codex hook command, so a path with a space, a quote or a character outside ASCII
+//      stops here with exit 2 and nothing downloaded (the plan of step 5 would refuse it as a conflict). A
+//      .install-<pid> work folder that a killed install left in the runtime area is removed.
 //   3. node scripts/deploy-kit.mjs --init-local: the local config and the two canaries under _private/. A
 //      new config points restore_tool at scripts/restore.mjs.
 //   4. scripts/bootstrap.ps1 (Windows PowerShell, -ExecutionPolicy Bypass for that process only): build and
@@ -36,8 +41,8 @@
 //                    --skip-register, because the registration always goes to the real user.
 //
 // Exit codes: 0 = installed (with --dry-run: the plan printed). 1 = a step failed (download, hash check,
-// extraction, bootstrap, deploy-kit; a failed apply is rolled back by deploy-kit). 2 = usage error or a
-// missing prerequisite (the remedy is printed).
+// extraction, bootstrap, deploy-kit; a failed apply is rolled back by deploy-kit). 2 = usage error, a
+// missing prerequisite or a kit folder whose path the hooks cannot use (the remedy is printed).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -45,7 +50,7 @@ import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { KIT_REPO, DEFAULT_LOCAL_CONFIG } from './lib/kit-targets.mjs';
+import { KIT_REPO, DEFAULT_LOCAL_CONFIG, PLAIN_COMMAND_WORD, slash } from './lib/kit-targets.mjs';
 import { listProcesses, isAgentProcess } from './deploy-kit.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -170,12 +175,20 @@ export function runtimeFor({ runtime, localConfig }, config = readConfig(localCo
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 /** The pauses before the second and the third try; the number of tries is one more than the length. */
 export const DOWNLOAD_RETRY_WAITS_MS = Object.freeze([3000, 8000]);
-const MANUAL_DOWNLOAD = `run this same command again first (a dropped connection usually works the second time); if it fails again, download ${PORTABLE_NODE.url} yourself (curl.exe -L -o <file> <url>, or a browser) and run this again with --node-zip <the file>; the SHA-256 check still applies`;
+/** The 4xx answers that ask for another try later (Request Timeout, Too Many Requests). */
+const RETRY_STATUSES = new Set([408, 429]);
+const MANUAL_DOWNLOAD = `download ${PORTABLE_NODE.url} yourself (curl.exe -L -o <file> <url>, or a browser) and run this again with --node-zip <the file>; the SHA-256 check still applies`;
+/** The closing hint after a failure that another run may cure: a network error, a busy server, a slow line. */
+const RUN_AGAIN_FIRST = `run this same command again first (a dropped connection usually works the second time); if it fails again, ${MANUAL_DOWNLOAD}`;
+/** The closing hint after an answer that another run will get again: 404 and the other 4xx answers not tried again. */
+const RUN_AGAIN_IS_NO_USE = `running this same command again will get the same answer: ${MANUAL_DOWNLOAD}`;
 
 /**
  * Fetch url into dest. A network error (a dropped connection, and also a name that does not resolve, a refused
- * connection or a TLS failure: this function does not tell them apart) and an HTTP 5xx answer are tried again after a
- * pause; a 4xx answer and a try that used up the whole time limit are not. The file is
+ * connection or a TLS failure: this function does not tell them apart) and an HTTP 5xx, 408 or 429 answer are
+ * tried again after a pause (a Retry-After header is not read); any other 4xx answer and a try that used up the
+ * whole time limit are not. The closing hint says to run again first, except after a 4xx answer that was not
+ * tried again: there it says that another run will get the same answer. The file is
  * written only after the whole body has arrived, so a failed try leaves nothing behind. The caller checks the
  * hash: a retry cannot get around it.
  * @param {string} url
@@ -201,12 +214,13 @@ export async function downloadWithRetry(url, dest, {
       } else {
         await res.body?.cancel().catch(() => {});
         const why = `answered ${res.status} ${res.statusText}`;
-        failed = { why, said: `download failed: ${url} ${why}`, again: res.status >= 500 };
+        const again = res.status >= 500 || RETRY_STATUSES.has(res.status);
+        failed = { why, said: `download failed: ${url} ${why}`, again, hint: again ? RUN_AGAIN_FIRST : RUN_AGAIN_IS_NO_USE };
       }
     } catch (e) {
       // Network errors, DNS, proxies (fetch does not read HTTPS_PROXY) and the time limit end here.
       const why = `${e.cause?.code || e.cause?.message || e.name}: ${e.message}`;
-      failed = { why, said: `cannot download ${url} (${why})`, again: !signal.aborted };
+      failed = { why, said: `cannot download ${url} (${why})`, again: !signal.aborted, hint: RUN_AGAIN_FIRST };
     }
     if (!failed) {
       fs.rmSync(part, { force: true });
@@ -219,7 +233,7 @@ export async function downloadWithRetry(url, dest, {
       return;
     }
     if (!failed.again || n >= tries) {
-      throw new StepError(`${failed.said}${n > 1 ? `, ${n} tries` : ''}; ${MANUAL_DOWNLOAD}`);
+      throw new StepError(`${failed.said}${n > 1 ? `, ${n} tries` : ''}; ${failed.hint}`);
     }
     log(`install: download try ${n}/${tries} failed (${failed.why}); trying again in ${waitsMs[n - 1] / 1000} s`);
     await sleep(waitsMs[n - 1]);
@@ -257,6 +271,97 @@ function extractZip(zip, dest) {
   if (ps.error || ps.status !== 0) {
     throw new StepError(`cannot extract ${zip}: ${ps.error?.message || (ps.stderr || '').trim().split(/\r?\n/)[0] || `exit ${ps.status}`}`);
   }
+}
+
+/** The work folder of one install: <runtime>/.install-<its process id>. */
+const WORK_DIR = /^\.install-([1-9]\d{0,9})$/;
+
+/** True when a process with this id exists (EPERM: it exists and belongs to another account). */
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+/**
+ * Remove the work folders that a killed install left in the runtime area. An install removes its own folder
+ * when it ends, also on an error; a kill (a tool's time limit, a closed terminal) skips that. Only a real
+ * folder named exactly .install-<process id> whose process is gone is removed. A link or junction, a file,
+ * any other name and the folder of a process that exists stay: an id can belong to a second install that is
+ * running, or to another program that got the id later, and the two cannot be told apart from here, so the
+ * line says to delete the folder by hand. A folder that cannot be removed is reported and the install goes on.
+ * @param {string} runtime
+ * @param {{dryRun?: boolean, alive?: (pid: number) => boolean, log?: (line: string) => void,
+ *   remove?: (dir: string) => void}} [o] dryRun: report, remove nothing
+ * @returns {{removed: string[], kept: string[], failed: string[]}} full paths; with dryRun, removed lists what would go
+ */
+export function sweepStaleWork(runtime, {
+  dryRun = false, alive = pidAlive, log = (line) => console.log(line),
+  remove = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
+} = {}) {
+  const out = { removed: [], kept: [], failed: [] };
+  let names;
+  try { names = fs.readdirSync(runtime); } catch { return out; }
+  for (const name of names) {
+    const pid = Number(WORK_DIR.exec(name)?.[1]);
+    if (!(pid >= 1 && pid <= 0x7fffffff)) continue;
+    const dir = path.join(runtime, name);
+    let st;
+    try { st = fs.lstatSync(dir); } catch { continue; }
+    if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    if (alive(pid)) {
+      out.kept.push(dir);
+      log(`[note] ${dir} stays: a process with id ${pid} is running (a second install, or another program that got the same id); if no install is running, delete this folder by hand`);
+    } else if (dryRun) {
+      out.removed.push(dir);
+      log(`[plan] would remove ${dir}: an install that was stopped left it (process ${pid} is gone)`);
+    } else {
+      try {
+        remove(dir);
+        out.removed.push(dir);
+        log(`[done] removed ${dir}: an install that was stopped left it (process ${pid} is gone)`);
+      } catch (e) {
+        out.failed.push(dir);
+        log(`[note] could not remove ${dir} (${e.code || e.message}); delete it by hand`);
+      }
+    }
+  }
+  return out;
+}
+
+/** The characters a path may hold and still be one plain word: see PLAIN_COMMAND_WORD in lib/kit-targets.mjs. */
+const PLAIN_CHAR = /[A-Za-z0-9_.:/+~-]/;
+
+/** A clone folder on this machine's system drive whose path is one plain word: <system drive>\projects\AutoSkills. */
+export function plainCloneExample(systemDrive = process.env.SystemDrive) {
+  const drive = /^[A-Za-z]:$/.test(systemDrive || '') ? systemDrive : 'C:';
+  return [drive, 'projects', 'AutoSkills'].join('\\');
+}
+
+/**
+ * Why the hooks cannot use this place for the portable Node, or null when they can. deploy-kit writes the
+ * path unquoted as the first word of the Codex hook command, and its plan reports a conflict for anything but
+ * one plain word (lib/kit-targets.mjs). That is step 5, after the download and the build; asking here stops
+ * the install before either.
+ * @param {string} exe where node.exe is or would be
+ * @param {{configuredIn?: string|null}} [o] the local config that names this path, when one does
+ * @returns {string|null}
+ */
+export function nodePathProblem(exe, { configuredIn = null } = {}) {
+  const word = slash(exe);
+  if (PLAIN_COMMAND_WORD.test(word)) return null;
+  const odd = [...new Set([...word].filter((c) => !PLAIN_CHAR.test(c)))].map((c) => (c === ' ' ? 'a space' : `"${c}"`));
+  const found = odd.length ? `it has ${odd.join(', ')}` : 'it does not start with a letter, a digit or one of _ . : / + -';
+  const rule = 'the Codex hook command starts with this path unquoted, so it may hold only ASCII letters, digits and the characters _ . - + ~';
+  if (configuredIn) {
+    return `the local config ${configuredIn} names the portable Node ${word}, and the hooks cannot use that path: ${found}; ${rule}. `
+      + 'Move the portable Node to a folder with such a path and update portable_node in the config';
+  }
+  return `the portable Node would go to ${word}, and the hooks cannot use that path: ${found}; ${rule}. `
+    + `Clone the kit into a folder whose whole path is like that (for example ${plainCloneExample()}, not a folder under a user name with a space or a non-English letter) and run this command there`;
 }
 
 /**
@@ -377,6 +482,15 @@ export async function install(opts) {
   step(2, 'portable Node');
   let config = readConfig(opts.localConfig);
   const runtime = runtimeFor(opts, config);
+  const configured = Boolean(config?.portable_node && fs.existsSync(config.portable_node));
+  const place = configured ? config.portable_node : path.join(runtime, PORTABLE_NODE.dir, 'node.exe');
+  const pathProblem = nodePathProblem(place, { configuredIn: configured ? opts.localConfig : null });
+  if (pathProblem) {
+    say(`[path] ${pathProblem}`);
+    say('\ninstall stopped: the hooks cannot use the portable Node at that path; nothing was downloaded or changed.');
+    return 2;
+  }
+  sweepStaleWork(runtime, { dryRun: opts.dryRun, log: say });
   const node = await ensurePortableNode({ runtime, config, nodeZip: opts.nodeZip, dryRun: opts.dryRun });
   if (node.status === 'configured') say(`[ok] the local config names ${node.exe}`);
   else if (node.status === 'present') say(`[ok] ${node.exe} is already there`);
@@ -455,10 +569,11 @@ export async function install(opts) {
   if (rollback) say(`roll back with (in ${KIT_REPO}): ${rollback}`);
   say('The heartbeat FAIL rows above are expected right after an install: the hooks have not run yet.');
   say('Left for you:');
-  say('  1. Close and reopen Claude Code and Codex: sessions started before the install do not have the skills, hooks and ledger tools.');
+  say('  1. Quit and reopen Claude Code and Codex (quit the apps, not only their windows): sessions started before the install do not have the skills, hooks and ledger tools.');
   say('  2. Codex: open /hooks and trust the AutoSkills hook; until then the guard does not run on Codex.');
   say('  3. In a project folder say "规划" (plan) to start; README.md lists the skills.');
-  if (!opts.home) say(`  4. After a tool call on each platform, check again with: node "${CHECK_KIT}"`);
+  say('  4. To push to GitHub from Codex (an interactive session on Windows): sign in to GitHub yourself once in a normal terminal, keep origin an https://github.com/<owner>/<repo> address, then say "把当前分支推到 GitHub" in the repository and answer the confirmation window yourself. README.md has the rest under "怎么推送和发布".');
+  if (!opts.home) say(`  5. After a tool call on each platform, check again with: node "${CHECK_KIT}"`);
   return 0;
 }
 
