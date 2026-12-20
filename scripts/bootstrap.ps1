@@ -14,7 +14,7 @@
   scripts/deploy-kit.mjs, which backs up, keeps a journal and rolls back.
   Order on a new machine:
     1. scripts/bootstrap.ps1                    build and register
-    2. node scripts/deploy-kit.mjs --init-local  local config and canaries
+    2. node scripts/deploy-kit.mjs --init-local  local config and the read-only canary
     3. node scripts/deploy-kit.mjs              review the plan, then --apply
   When the local config or the portable Node is missing, step 4 prints the
   remedy and exits 3 without running deploy-kit, so no hook is registered.

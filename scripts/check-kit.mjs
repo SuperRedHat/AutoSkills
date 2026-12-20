@@ -18,8 +18,9 @@
 //   1. Effective config (v2 §3.5/§3.6, ADR-006 §2.5/§2.6):
 //      Claude  every kit key of config/claude/settings.fragment.json (worktree.baseRef, subagentPromptCacheTtl,
 //              env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS) as Claude sees it: managed settings win over
-//              ~/.claude/settings.json. The fragment's deny rules (none since AS3-389), the Edit and Read
-//              rules for the folders of the local config, and the old outbound MCP rules (a WARN while there). Every kit hook group of the
+//              ~/.claude/settings.json. The fragment's deny rules (none since AS3-389), the Edit rules for
+//              the read-only folders of the local config, the old Read rules for its customer-data folders
+//              and the old outbound MCP rules (a WARN each while there). Every kit hook group of the
 //              fragment registered with its matcher, the guard with onFailure: block, and for every kit hook
 //              entry the executable and the script exist (a guard whose script is gone blocks every call).
 //      Effort  CLAUDE_CODE_EFFORT_LEVEL (any value overrides the effort a subagent asks for) must be absent from

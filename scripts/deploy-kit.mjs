@@ -185,7 +185,8 @@ function sameBytes(file, content) {
  * The deploy plan for every kit target. Reads only (git runs read-only queries for the pushurl plan).
  * @param {{home: string, runtime: string, projectsRoot: string}} roots
  * @param {{claudeContract?: string, retireLegacyAgents?: boolean, repo?: string, local: object}} opts local: the
- *   parsed local config (read-only and customer-data folders, portable_node)
+ *   parsed local config (read-only folders, portable_node; customer_data_dirs only names old Read rules to
+ *   take out)
  * @returns {{roots: object, options: object, create: object[], modify: object[], remove: object[], pushurl: object[],
  *   listed: object[], conflicts: object[], unchanged: number, pushurlPlan: object}} create/modify entries carry
  *   path, group, mode, reason, content (Buffer) and source (repo file) when the content comes from one;

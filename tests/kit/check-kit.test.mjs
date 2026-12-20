@@ -294,6 +294,13 @@ test('a Read rule the kit used to write for a customer-data folder: a WARN with 
   assert.ok(!JSON.stringify(json.rows).includes(own), 'a Read rule for another folder is the owner\'s and is not reported');
   assert.equal(row(json.rows, 'claude.deny.readonly').status, 'PASS');
   assert.deepEqual(treeHash(sb.root), before);
+
+  // The key is there but lists nothing: no rule is looked for, so there is no row, whatever the settings hold.
+  const cfg = JSON.parse(fs.readFileSync(sb.local, 'utf8'));
+  fs.writeFileSync(sb.local, `${JSON.stringify({ ...cfg, customer_data_dirs: [] }, null, 2)}\n`);
+  const empty = report(sb, { status: 0 }).json;
+  assert.deepEqual(empty.rows.filter((x) => /customer/.test(x.id)), []);
+  assert.deepEqual(failIds(empty.rows), []);
 });
 
 test('CLAUDE_CODE_EFFORT_LEVEL in the process and in two settings files: FAIL in strict mode, the value is never printed', () => {
