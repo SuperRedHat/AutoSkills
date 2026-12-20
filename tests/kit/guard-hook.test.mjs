@@ -14,8 +14,8 @@
 //   - powershell -EncodedCommand <base64>;
 //   - commands built at run time: $g = 'git'; & $g push, git $(echo push), eval "$cmd" and eval "$(make-cmd)"
 //     (eval of text that is written out is read), aliases defined outside the command (git config alias.p push,
-//     then git p); the words after a pwsh -CommandWithArgs text when the text takes them through param() or a
-//     variable instead of naming $args as a word;
+//     then git p); the words after a pwsh -CommandWithArgs text when the text takes them in any way other than a
+//     bare $args, @args, ${args} or $args[n] word: param(), a variable, $($args), ($args), $args[0..1];
 //   - powershell (5.1) starting its command text at a word of letters it does not know (-foo) when the statement
 //     sits in the value of a later parameter or after -File or -EncodedCommand: powershell -foo -File "x; git push";
 //   - programs that start another program and are not among the guard's wrappers: stdbuf, setsid, script -c,
@@ -484,6 +484,13 @@ describe('rule 1, PowerShell form', () => {
         'powershell "-Command " "git push"',
         'pwsh "\u00a0-c" "git push"',
         'powershell /Command "git push"',
+        'pwsh \u2013c "git push"',
+        // The blanks dropped are the 25 characters String.Trim drops in both runtimes (probe K: every BMP code
+        // point in each runtime, 29 candidates on the real command line).
+        'pwsh "\u0085-c" "git push"',
+        'powershell "-Command\u2028" "git push"',
+        'pwsh "\u3000-Command\u1680" "git push"',
+        'powershell "\t-Command\r\n" "git push"',
       ], PUSH);
       expectAll((c) => decision(tool, c), [
         'powershell \u2013Command "git status"',
@@ -499,6 +506,11 @@ describe('rule 1, PowerShell form', () => {
         'pwsh ---Command "git push"',
         // git takes no option from a typographic dash: the word stays as written and "is not a git command".
         'git \u2013C ../demo push',
+        // Not dropped by either program (probe K): the word is then no parameter and pwsh takes it for a file.
+        'pwsh "\ufeff-c" "git push"',
+        'pwsh "\u180e-Command" "git push"',
+        'pwsh "\u200b-c" "git push"',
+        'pwsh "\u2060-Command" "git push"',
       ], 'allow');
     }
   });
@@ -529,6 +541,8 @@ describe('rule 1, PowerShell form', () => {
         // -File comes first here: what follows it belongs to the script (a known gap), not to a command text.
         'powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 "-x; git push"',
         'powershell -NoProfile -?',
+        // -? is the help switch (run on 5.1: nothing after it ran), so the text does not start there.
+        'powershell -? -File "x; git push"',
       ], 'allow');
     }
   });
@@ -545,6 +559,38 @@ describe('rule 1, PowerShell form', () => {
     }
   });
 
+  test('text only the added reading tries and cannot parse: the line is read to its end, and the call is blocked when no dialect parses it', () => {
+    const NB = '\u00a0';
+    // Codex reads a line in both dialects and one that parses is enough. The text after -cwa, the 5.1 command text
+    // and the Start-Process line with typographic dashes were not parsed before AS3-423. Here each of them does
+    // not parse in the PowerShell reading, and a push follows that only the PowerShell reading sees (a no-break
+    // space, or backticks). It was stopped before AS3-423 and still is.
+    expectAll((c) => codexDecision(c), [
+      `pwsh -cwa 'x''y'; git${NB}push`,
+      `powershell '-x''y'; git${NB}push`,
+      'p`w`sh -cwa \'"\'; git p`u`sh',
+      `Start-Process \u2013FilePath powershell \u2013ArgumentList '-Command x''y'; git${NB}push`,
+    ], 'deny');
+    // Rule 4 the same way: the Set-Location after the text is still recorded.
+    const f = kitFixture();
+    const clean = `pwsh -cwa 'x''y'; Set-Location${NB}${fwd(f.kit)}; git clean -fdx`;
+    assert.equal(decide({ ...codexInput(clean), cwd: f.root }, 'codex').decision, 'deny');
+    assert.equal(decide({ ...codexInput(clean.replace(fwd(f.kit), fwd(f.other))), cwd: f.root }, 'codex').decision, 'allow');
+    // Where no dialect parses the line the call is blocked, as for any text the guard cannot read.
+    for (const c of ['pwsh -cwa "Write-Output it\'s"', 'powershell -NoProfile "-x\'"', 'pwsh \u2013Command "Write-Output it\'s"',
+      'Start-Process \u2013FilePath powershell \u2013ArgumentList "-Command it\'s"']) {
+      for (const tool of ['PowerShell', 'Bash']) assert.throws(() => decide(claudeInput(tool, c), 'claude'), /单引号没有结束/, `${tool}: ${c}`);
+      assert.throws(() => decide(codexInput(c), 'codex'), /单引号没有结束/, `codex: ${c}`);
+    }
+    // A push found on such a line does not turn the block into a question either.
+    assert.throws(() => decide(claudeInput('PowerShell', 'git push; pwsh -cwa "Write-Output it\'s"'), 'claude'), /单引号没有结束/);
+    // The same for a command given as words.
+    assert.throws(() => decide(codexInput(['pwsh', '-cwa', "Write-Output it's"]), 'codex'), /单引号没有结束/);
+    // What one dialect could not read does not count against the other: Bash reads \' as a quote character, so
+    // the -cwa text is a lone quote there; PowerShell reads the two as one quoted blank, and that reading parses.
+    assert.equal(codexDecision("pwsh -cwa \\' \\'"), 'allow');
+  });
+
   test('cmdlet parameters written with a typographic dash: Start-Process starts the program all the same', () => {
     // Run on both PowerShell versions with a harmless program (AS3-423).
     for (const d of ['\u2013', '\u2014', '\u2015']) {
@@ -553,6 +599,7 @@ describe('rule 1, PowerShell form', () => {
         `Start-Process ${d}FilePath git.exe ${d}ArgumentList "push origin main" ${d}NoNewWindow`,
         `Start-Process git ${d}ArgumentList 'push','origin' ${d}Wait`,
         `saps ${d}FilePath git ${d}Args push`,
+        `start ${d}FilePath git ${d}ArgumentList push`,
         `Start-Process ${d}WorkingDirectory D:\\example\\demo ${d}FilePath git ${d}ArgumentList push`,
         `powershell -Command "Start-Process ${d}FilePath git ${d}ArgumentList push"`,
       ], PUSH);
@@ -581,6 +628,10 @@ describe('rule 1, PowerShell form', () => {
         "pwsh -cwa 'git ${args}' push",
         "pwsh -cwa '& $args[0] $args[1]' git push",
         "pwsh -cwa 'git $args[-1]' status push",
+        // An index beyond the words gives nothing, and PowerShell hands nothing to the program for it (probe K:
+        // git $args[5] --version printed the version).
+        "pwsh -cwa 'git $args[5] push' x",
+        'pwsh -cwa "git push"',
         "pwsh -cwa 'git $ARGS' push",
         "pwsh -cwa 'if ($true) { git $args }' push",
         "pwsh -cwa 'gh $args' release create v1",
@@ -1122,6 +1173,10 @@ describe('known gaps (ADR-006 §4 residual risks, allowed on purpose)', () => {
       // pwsh -CommandWithArgs: the words after the text reach the command through param() or a variable, at run time.
       "pwsh -cwa 'param($a) git $a' push",
       "pwsh -cwa '$x = $args; git $x' push",
+      // The same with $args inside a subexpression, in parentheses or with a range (probe K: each ran git).
+      "pwsh -cwa 'git $($args)' push",
+      "pwsh -cwa 'git ($args)' push",
+      "pwsh -cwa 'git $args[0..1]' push origin",
       // powershell (5.1) starts its command text at -foo, a word of letters it does not know; the guard reads on as
       // if -foo were a switch and skips the value, the script name or the encoded text after the next parameter.
       'powershell -foo -ExecutionPolicy "; git push"',

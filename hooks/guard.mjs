@@ -96,10 +96,12 @@
 // starts a comment, -X GET is a read. The spellings only PowerShell 7 has (&& and ||, a trailing &, ?: and ??)
 // were tried as well: the commands in them are read. A parameter of powershell/pwsh, Start-Process or
 // Set-Location may start with a typographic dash (U+2013, U+2014, U+2015) as PowerShell allows; on the command
-// line of powershell/pwsh blanks around the parameter word do not count and pwsh takes a doubled dash
-// (--Command) too. pwsh -CommandWithArgs (-cwa) is read: the text after it, with the words after the text put
+// line of powershell/pwsh blanks around the parameter word do not count (NET_BLANKS) and pwsh takes a doubled
+// dash (--Command) too. pwsh -CommandWithArgs (-cwa) is read: the text after it, with the words after the text put
 // in where the text names $args. For powershell (5.1) the command text also starts at a word that looks like
-// a parameter and cannot be one (AS3-423; all of it measured on 5.1.26100 and 7.7.1).
+// a parameter and cannot be one (AS3-423; all of it measured on 5.1.26100 and 7.7.1). These readings are added
+// beside the one the guard had: text only they try and cannot parse blocks the call when no dialect parses the
+// line, and never ends the reading of the statements after it (see added).
 //
 // Rule 1, push and publish:
 //   - git push in every spelling: -C, -c, --git-dir, --work-tree, git.exe or a full path to git, the
@@ -144,7 +146,8 @@
 //     subcommand (git $(echo push)), eval of text that exists only at run time (eval "$cmd",
 //     eval "$(make-cmd)"; eval of text that is written out is read), git and gh aliases defined outside
 //     the command. The words after a pwsh -CommandWithArgs text belong here when the text takes them in
-//     any way other than a bare $args, @args, ${args} or $args[n] word: param($a) git $a, $x = $args.
+//     any way other than a bare $args, @args, ${args} or $args[n] word: param($a) git $a, $x = $args,
+//     git $($args), git ($args), git $args[0..1] (each of the last three ran git with the words on 7.7.1).
 //   - powershell (5.1) starting its command text at a word of letters it does not know for a parameter (-foo):
 //     the guard keeps no list of 5.1's parameters and reads on as if that word were a switch, so a statement in
 //     the value of a parameter after it, or after -File or -EncodedCommand, is not read. On 5.1.26100
@@ -699,13 +702,18 @@ const PS_DASH = /^[\u2013\u2014\u2015]/;
 /** The word with a leading typographic dash written as "-". */
 const psDash = (a) => (PS_DASH.test(a) ? `-${a.slice(1)}` : a);
 
+// The blanks both programs drop around a word of their command line: the 25 characters String.Trim drops in
+// either runtime (every BMP code point was tried in both; on the real command line 25 of 29 candidates were
+// dropped and U+180E, U+200B, U+2060, U+FEFF were not, AS3-423). They are the ASCII blanks and PS_SPACE.
+const NET_BLANKS = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
 // A word on the command line of powershell/pwsh as the program reads it when it looks for a parameter (measured
 // on both versions, AS3-423): blanks around the word are dropped, a typographic dash is "-", and pwsh also drops
 // a second dash equal to the first (--Command, also written with two en dashes). Windows PowerShell 5.1 does
 // not and runs nothing then, so reading the doubled dash for both names only asks once too often. "/" stays
 // as it is; "/-Command", "//Command", "---Command" and two different dashes are parameters to neither.
 function shellParam(word) {
-  const a = word.trim();
+  const a = word.replace(NET_BLANKS, '');
   if (a[0] !== '-' && !PS_DASH.test(a)) return a;
   return `-${a.slice(a[1] === a[0] ? 2 : 1)}`;
 }
@@ -728,7 +736,21 @@ const PS_VALUE_PARAMS = [['executionpolicy', 2], ['ep', 2], ['windowstyle', 1], 
 // once as the shell takes the words (shellParam), where -CommandWithArgs and the 5.1 text start are read too.
 function unwrapPowerShell(name, args, depth, acc) {
   shellLine(name, args, false, depth, acc);
-  shellLine(name, args, true, depth, acc);
+  added(acc, () => shellLine(name, args, true, depth, acc));
+}
+
+// A reading added beside an older one may meet text it cannot parse where the older reading parsed nothing.
+// That must not end the reading of the rest of the line, or a statement after it that the older reading
+// stopped would pass on Codex, where a line is read in two dialects and one that parses is enough. So the
+// error is kept, the line is read on, and checkCommand counts the dialect as not parsed at its end: where no
+// dialect parses, the call is blocked as for any text the guard cannot read.
+function added(acc, read) {
+  try {
+    read();
+  } catch (e) {
+    if (!(e instanceof ParseError)) throw e;
+    acc.unread ??= e;
+  }
 }
 
 function shellLine(name, args, asShell, depth, acc) {
@@ -758,8 +780,9 @@ function shellLine(name, args, asShell, depth, acc) {
 // after it are its $args (PowerShell 7.7.1 runs only the first text; "-" in its place reads standard input
 // and holds no command to find).
 // Where the text names them as a word of its own ($args, @args, ${args}, $args[n]) the words are put in, so
-// 'git $args' push is read as git push. That reads a little too much: $args alone as a statement only prints
-// the words. What the text does with them otherwise (param(), a variable, a pipeline) is built at run time.
+// 'git $args' push is read as git push; an index beyond the words puts in nothing, as PowerShell does. That
+// reads a little too much: $args alone as a statement only prints the words. What the text does with them
+// otherwise (param(), a variable, a pipeline, $($args), ($args), a range $args[0..1]) is built at run time.
 function checkWithArgs(text, rest, depth, acc) {
   for (const seg of parseScript(text, 'ps', depth + 1)) {
     checkWords(seg.flatMap((w) => {
@@ -793,7 +816,7 @@ const START_VALUE_PARAMS = ['workingdirectory', 'verb', 'windowstyle', 'redirect
 // takes them; the findings of both readings add up.
 function unwrapStartProcess(args, depth, acc) {
   startLine(args, false, depth, acc);
-  if (args.some((a) => PS_DASH.test(a))) startLine(args, true, depth, acc);
+  if (args.some((a) => PS_DASH.test(a))) added(acc, () => startLine(args, true, depth, acc));
 }
 
 function startLine(args, asPs, depth, acc) {
@@ -994,13 +1017,18 @@ function dialectsFor(tool, platform) {
  */
 export function checkCommand(command, dialects) {
   const acc = newFindings();
-  if (Array.isArray(command)) checkWords(command, 0, acc);
-  else {
+  if (Array.isArray(command)) {
+    checkWords(command, 0, acc);
+    if (acc.unread) throw acc.unread;
+  } else {
     let parsed = 0;
     let lastError = null;
     for (const d of dialects) {
       try {
+        acc.unread = null;
         for (const seg of parseScript(command, d)) checkWords(seg, 0, acc);
+        // Text only an added reading tried and could not parse (see added): the line was read to its end first.
+        if (acc.unread) throw acc.unread;
         parsed++;
       } catch (e) {
         if (!(e instanceof ParseError)) throw e;
@@ -1009,6 +1037,7 @@ export function checkCommand(command, dialects) {
     }
     if (!parsed) throw lastError;
   }
+  delete acc.unread;
   acc.hits = [...new Set(acc.hits)];
   return acc;
 }
