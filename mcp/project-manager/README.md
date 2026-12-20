@@ -1,6 +1,6 @@
 # MCP Project Manager
 
-Claude Code 和 Codex 共用这份本地项目账本，保存需求、架构、任务、进度和审计日志。服务端版本为 **1.5.1**，随 [AutoSkills 3.2.0](../../README.md) 使用。两个版本独立维护，升级这次套件无需迁移账本。详见[服务端版本记录](CHANGELOG.md)。
+Claude Code 和 Codex 共用这份本地项目账本，保存需求、架构、任务、进度和审计日志。服务端版本为 **1.5.1**，随 [AutoSkills 3.3.0](../../README.md) 使用。两个版本独立维护，升级这次套件无需迁移账本。详见[服务端版本记录](CHANGELOG.md)。
 
 ## 安装和注册
 
