@@ -48,8 +48,9 @@
 //     with onFailure: "block".
 //   - --platform codex (the Codex registration): the deny JSON above, exit 0. Its reason starts with
 //     ERROR_DENY_MARK, then names the error. Codex blocks on exit 2 only, and Windows PowerShell 5.1 -Command
-//     turns a native exit 2 into 1 (AS3-125), while exit 0 with the JSON passes through every shell
-//     unchanged and Codex honoured that JSON in C0. Which shell Codex runs hooks in is not known.
+//     turns a native exit 2 into 1 (AS3-125; PowerShell 7.7.1 -Command does the same, AS3-420), while exit 0
+//     with the JSON passes through every shell unchanged and Codex honoured that JSON in C0. Which shell
+//     Codex runs hooks in is not known.
 // Exit codes: 0 = decided (allow or deny), or an error under --platform codex. 2 = an error otherwise.
 // So a broken hook-config.json blocks every matched call until it is fixed; check-kit validates that file
 // and reports a failing selftest and a missing or old heartbeat. A guard that never starts is not covered

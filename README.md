@@ -58,7 +58,7 @@ node scripts/install.mjs --dry-run
 ## 前提
 
 - **系统**：原生 Windows。套件只在 Windows 上部署和测过；钩子的命令行和便携 Node 都按 Windows 写。macOS 和 Linux 上只有 `scripts/bootstrap.sh`（构建和注册 project-manager），套件的其余部分没有在那里跑过。
-- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和发布的确认窗只在 Claude Code 上有；推送两个平台都能做，确认的方式不同，见[怎么推送和发布](#怎么推送和发布)。
+- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和发布的确认窗只在 Claude Code 上有；推送两个平台都能做（Codex 上的入口是 v3.2.0 之后加的，还没有发布，部署 main 才有），确认的方式不同，见[怎么推送和发布](#怎么推送和发布)。
 - **工具**：Git、Windows PowerShell、npm、系统 Node 20 以上（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：安装器 `scripts/install.mjs` 自动下载它，按仓库里写死的 SHA-256 校验后才解压（[INSTALL.md](INSTALL.md)）。
 - **一个 Windows 账户**：护栏只防误操作，不做隔离（见[残余风险](#残余风险)）。
 
@@ -283,7 +283,7 @@ git push (git remote get-url origin) <分支>
 - **没登记的启动器后面的命令不读**：守卫会去掉 env、command、builtin、exec、nohup、winpty、time、sudo、nice、timeout、xargs 这些前缀，也会拆开 `bash -c`、`sh -c`、写明内容的 eval、`powershell -Command`、`cmd /c` 和 Start-Process。别的能再起一个程序的命令（`stdbuf`、`setsid`、`script -c`、`busybox sh -c`、`cmd /c call` 之类）后面跟的命令不读。
 - **PowerShell 里的弯引号不当引号读**：PowerShell 把 U+2018、U+2019、U+201A、U+201B 和 U+201C、U+201D、U+201E 当引号（Windows PowerShell 5.1 和 PowerShell 7.7.1 上逐个字符看过分词结果，两边相同），用弯引号把 git 和 push 包起来在那里照样是推送；守卫把这些字符当普通字符。
 - **PowerShell 里的长横线也算参数前缀**：两个版本都把 U+2013、U+2014、U+2015 当成参数开头的 `-`。实测用长横线写的 `powershell –Command "…"` 照样执行后面的命令；`Start-Process –FilePath git …` 这种写法，分词结果里长横线开头的也是参数（只看了分词，没有执行）。守卫只认 `-` 和 `/`，这样写的命令读不出。
-- **PowerShell 7 只量了解析**：用免安装的 7.7.1 重跑了守卫的解析探针。断词的空白字符和 Windows PowerShell 5.1 完全一样（整个基本多文种平面逐个码位对过，都是守卫认的那 19 个）；7 才有的 `&&`、`||`、结尾的 `&`、`?:`、`??` 守卫都读得出。没有在拿 PowerShell 7 当 shell 的会话里跑过守卫：开发用的这台电脑 PATH 上没有 `pwsh`。
+- **PowerShell 7 只用探针量过**：用免安装的 7.7.1 重跑了守卫的解析探针；上面 `-CommandWithArgs` 和长横线两条，是另外执行无害命令试的。断词的空白字符和 Windows PowerShell 5.1 完全一样（基本多文种平面里 ASCII 和代理区之外的码位逐个对过，都是守卫认的那 19 个）；7 才有的 `&&`、`||`、结尾的 `&`、`?:`、`??` 守卫都读得出。没有在拿 PowerShell 7 当 shell 的会话里跑过守卫：开发用的这台电脑 PATH 上没有 `pwsh`。
 - **经 shell 命令写只读目录拦不住**：规则 2 只看 Edit、Write 这类写工具和 apply_patch 的补丁。用 Bash 或 PowerShell 命令往只读目录里写，或用 shell 的 here-doc 把补丁喂给 apply_patch，守卫看不到。
 - **here-doc 和 here-string 的正文不检查**：未加引号的 bash here-doc 和 PowerShell 的 `@"..."@` 里，命令替换照样会执行，守卫看不到；真正挡推送的是 `pushurl = no_push`。
 - **Codex 这边没有读拦截**：客户数据目录的 Read 只靠 Claude 的 deny 规则。
@@ -291,7 +291,7 @@ git push (git remote get-url origin) <分支>
 - **Codex 里有守卫看不到的写入工具**：`mcp__node_repl__js`、`mcp__artifact_session__js` 不在 Codex 钩子的 matcher 里；第 1 批子代理只读，所以只记为风险。
 - **校验者权限。** Codex 优先使用隔离历史的只读校验者。需要单独启动 `codex exec` 时，Windows 上的只读沙箱效果仍需在目标环境核验。
 - **验收原话的记录只能事后核对，不是身份证明**：同一账户下代理也能写这份记录。
-- **符号链接只测了一部分**：守卫按真实路径比较，junction 和 Windows 自带的一个目录符号链接（`All Users`）上实测两个方向都能拦。开发用的这台电脑建不了符号链接（没开开发者模式），所以文件符号链接没测过，`verify` 遇到链接的那条路只用替身测过，测试输出里会说明走的是替身。
+- **符号链接只测了一部分**：守卫按真实路径比较，junction 和 Windows 自带的一个目录符号链接（`All Users`）上实测两个方向都能拦。开发用的这台电脑建不了符号链接（没开开发者模式，会话也没有提升权限），所以文件符号链接没测过，`verify` 遇到链接的那条路只用替身测过，测试输出里会说明走的是替身。
 - **别的系统没测过**：`tests/kit` 里要 Windows 的 shell、路径写法或安装流程的用例在别的系统上按设计跳过，其余用例也没有在 macOS 或 Linux 上跑过。
 - **测量是冒烟级**：基线和第 1 批每组各跑 1 次；长跑驱动的真实试跑也只跑了 1 次（[docs/finish-trial.md](docs/finish-trial.md)）。
 
