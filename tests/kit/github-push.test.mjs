@@ -193,9 +193,22 @@ test('system tools and every child environment come from Windows itself, not fro
     // OpenSSL loads the modules its config names; a .NET program takes its runtime and its app domain manager from these.
     OPENSSL_CONF: evil, openssl_modules: evil, OPENSSL_ENGINES: evil, GCM_TRACE: evil, gcm_trace_secrets: '1',
     APPDOMAIN_MANAGER_ASM: evil, AppDomain_Manager_Type: evil, DOTNET_ROOT: evil, 'DOTNET_ROOT(x86)': evil,
+    // What the sh and the perl that Git starts read when they start (measured on the real Git, AS3-418): a trace
+    // prompt that is expanded, exported functions, a start-up file, a search path for cd, modules and a debugger
+    // for perl, a library to load. ComSpec is the program sh runs a .cmd helper with.
+    SHELLOPTS: 'xtrace', shellopts: 'xtrace:verbose', PS4: '$(' + evil + ')+ ', ps4: '+ ',
+    'BASH_FUNC_git%%': '() { ' + evil + '; }', 'bash_func_echo%%': '() { :; }', BASH_ENV: evil, bash_env: evil,
+    ENV: evil, Env: evil, BASHOPTS: 'extdebug', PROMPT_COMMAND: evil, BASH_XTRACEFD: '9', CDPATH: evil, cdpath: evil,
+    LD_PRELOAD: evil, ld_preload: evil, PERL5OPT: '-Mplanted', perl5opt: '-d', PERL5LIB: evil, PERLLIB: evil, perllib: evil,
+    PERL5DB: 'BEGIN { planted() }', SSH_ASKPASS: evil, ssh_askpass_require: 'force', ComSpec: evil, COMSPEC: evil,
   };
+  // Left alone: what Git cannot work without, what a user may have set for good, and the variables of interpreters
+  // Git does not bring. The values a caller could abuse here (another home with its own Git config) are named in
+  // the README as still trusted.
   const kept = { PATH: path.resolve('bin'), HOME: path.resolve('home'), USERPROFILE: path.resolve('home'),
-    GCM_CREDENTIAL_STORE: 'wincredman', NO_PROXY: 'localhost', XDG_CONFIG_HOME: path.resolve('home', 'config') };
+    GCM_CREDENTIAL_STORE: 'wincredman', NO_PROXY: 'localhost', XDG_CONFIG_HOME: path.resolve('home', 'config'),
+    HOMEDRIVE: 'H:', HOMEPATH: '\\home', TEMP: path.resolve('temp'), MSYS: 'winsymlinks:nativestrict', CURL_SSL_BACKEND: 'schannel',
+    NODE_OPTIONS: '--no-warnings', PYTHONPATH: path.resolve('py'), ENVIRONMENT: 'dev', PS1: '$ ', PERL_BADLANG: '0', BASH: 'unused' };
   const run = simulate({ env: { ...planted, ...kept } });
   assert.ifError(run.error);
   assert.equal(run.pushes.length, 1);
@@ -208,8 +221,9 @@ test('system tools and every child environment come from Windows itself, not fro
   assert.equal(run.prompts[0].exe, path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
   assert.ok(fs.existsSync(run.prompts[0].exe), 'the real powershell.exe');
 
-  const fixed = { SystemRoot: path.dirname(system), windir: path.dirname(system), GIT_TERMINAL_PROMPT: '0',
-    GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', GIT_ALLOW_PROTOCOL: 'https', GIT_NO_REPLACE_OBJECTS: '1' };
+  const fixed = { SystemRoot: path.dirname(system), windir: path.dirname(system), ComSpec: path.join(system, 'cmd.exe'),
+    GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', GIT_ALLOW_PROTOCOL: 'https', GIT_NO_REPLACE_OBJECTS: '1' };
+  assert.ok(fs.existsSync(fixed.ComSpec), 'the real cmd.exe');
   assert.ok(run.calls.length >= 12);
   for (const call of run.calls) {
     assert.ok(!call.exe.toLowerCase().startsWith(evil.toLowerCase()), call.kind);
@@ -222,6 +236,9 @@ test('system tools and every child environment come from Windows itself, not fro
     assert.deepEqual(names.filter(name => /^git_/i.test(name)).sort(),
       ['GIT_ALLOW_PROTOCOL', 'GIT_ASKPASS', 'GIT_NO_REPLACE_OBJECTS', 'GIT_TERMINAL_PROMPT'], call.kind);
     assert.deepEqual(names.filter(name => /^(cor_|coreclr_|complus_|dotnet_|appdomain_manager_|openssl_|gcm_trace|psmodulepath$|ssl_cert_|sslkeylogfile$)/i.test(name)), [], call.kind);
+    // By name, whatever the value: most of these do their harm with a value that is not a path.
+    assert.deepEqual(names.filter(name => /^(bash_|bashopts$|shellopts$|env$|ps4$|prompt_command$|cdpath$|ld_preload$|perl5|perllib$|ssh_askpass)/i.test(name)), [], call.kind);
+    assert.deepEqual(names.filter(name => /^comspec$/i.test(name)), ['ComSpec'], call.kind);
     assert.deepEqual(names.filter(name => /^autoskills_push_display$/i.test(name)), call.kind === 'dialog' ? ['AUTOSKILLS_PUSH_DISPLAY'] : [], call.kind);
     assert.ok(!Object.values(env).includes(evil), 'no planted value reaches ' + call.kind);
   }

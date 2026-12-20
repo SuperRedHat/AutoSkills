@@ -12,12 +12,13 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PORTABLE_NODE, MIN_NODE_MAJOR, parseCli, preflight, ensurePortableNode, optionArgs, runtimeFor, runningAgentsNote,
-  renameWithRetry, downloadWithRetry, DOWNLOAD_RETRY_WAITS_MS, UsageError, StepError,
+  renameWithRetry, downloadWithRetry, DOWNLOAD_RETRY_WAITS_MS, sweepStaleWork, nodePathProblem, plainCloneExample, UsageError, StepError,
 } from '../../scripts/install.mjs';
+import { PLAIN_COMMAND_WORD, slash } from '../../scripts/lib/kit-targets.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPT = path.join(REPO, 'scripts', 'install.mjs');
@@ -307,10 +308,17 @@ test('downloadWithRetry: a 5xx answer is tried again; a 4xx answer and a used-up
   assert.equal(fs.readFileSync(dest, 'utf8'), 'ok');
   fs.rmSync(dest);
 
-  const gone = scriptedFetch(() => new Response(null, { status: 404, statusText: 'Not Found' }));
-  await assert.rejects(downloadWithRetry(FAKE_URL, dest, { fetchImpl: gone, ...quiet }),
-    (e) => e instanceof StepError && e.message.startsWith(`download failed: ${FAKE_URL} answered 404 Not Found; run this same command again first`));
-  assert.equal(gone.calls, 1, 'a 4xx answer is final');
+  // An answer that another run gets again: one try, and the hint does not send the user round the same loop.
+  for (const [status, statusText] of [[404, 'Not Found'], [400, 'Bad Request'], [401, 'Unauthorized'], [403, 'Forbidden'], [410, 'Gone']]) {
+    const final = scriptedFetch(() => new Response(null, { status, statusText }));
+    await assert.rejects(downloadWithRetry(FAKE_URL, dest, { fetchImpl: final, ...quiet }),
+      (e) => e instanceof StepError
+        && e.message.startsWith(`download failed: ${FAKE_URL} answered ${status} ${statusText}; running this same command again will get the same answer: download ${PORTABLE_NODE.url} yourself`)
+        && !e.message.includes('run this same command again first')
+        && /--node-zip <the file>; the SHA-256 check still applies$/.test(e.message),
+      `HTTP ${status}`);
+    assert.equal(final.calls, 1, `HTTP ${status} is final`);
+  }
 
   // The stand-in waits for the real time-limit signal, as fetch does, then throws its reason. The signal's
   // timer does not keep the event loop alive (a real fetch holds a socket open), so an interval does it here.
@@ -326,9 +334,167 @@ test('downloadWithRetry: a 5xx answer is tried again; a 4xx answer and a used-up
     throw signal.reason;
   };
   await assert.rejects(downloadWithRetry(FAKE_URL, dest, { fetchImpl: slow, timeoutMs: 20, ...quiet }),
-    (e) => e instanceof StepError && /^cannot download .*TimeoutError/.test(e.message) && !/tries/.test(e.message));
+    (e) => e instanceof StepError && /^cannot download .*TimeoutError/.test(e.message) && !/tries/.test(e.message)
+      && e.message.includes('; run this same command again first'));
   assert.equal(slowCalls, 1, 'a try that used the whole time limit is not repeated');
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('downloadWithRetry: 408 and 429 are tried again like a 5xx answer, with the same waits and the same hint', async () => {
+  const dir = tempDir();
+  const dest = path.join(dir, 'node.zip');
+  for (const [status, statusText] of [[408, 'Request Timeout'], [429, 'Too Many Requests']]) {
+    const sleeps = [];
+    const lines = [];
+    const once = scriptedFetch(() => new Response(null, { status, statusText }), whole(`after ${status}`));
+    await downloadWithRetry(FAKE_URL, dest, { fetchImpl: once, sleep: async (ms) => { sleeps.push(ms); }, log: (line) => lines.push(line) });
+    assert.equal(once.calls, 2, `HTTP ${status} gets a second try`);
+    assert.deepEqual(sleeps, [DOWNLOAD_RETRY_WAITS_MS[0]]);
+    assert.deepEqual(lines, [`install: download try 1/3 failed (answered ${status} ${statusText}); trying again in ${DOWNLOAD_RETRY_WAITS_MS[0] / 1000} s`]);
+    assert.equal(fs.readFileSync(dest, 'utf8'), `after ${status}`);
+    fs.rmSync(dest);
+
+    const always = scriptedFetch(() => new Response(null, { status, statusText }));
+    const waits = [];
+    await assert.rejects(downloadWithRetry(FAKE_URL, dest, { fetchImpl: always, sleep: async (ms) => { waits.push(ms); }, log: () => {} }),
+      (e) => e instanceof StepError
+        && e.message.startsWith(`download failed: ${FAKE_URL} answered ${status} ${statusText}, 3 tries; run this same command again first`)
+        && !e.message.includes('will get the same answer'),
+      `HTTP ${status} every time`);
+    assert.equal(always.calls, DOWNLOAD_RETRY_WAITS_MS.length + 1);
+    assert.deepEqual(waits, [...DOWNLOAD_RETRY_WAITS_MS]);
+    assert.deepEqual(fs.readdirSync(dir), [], 'neither the file nor a .part');
+  }
+  // A busy server that never recovers keeps the hint it had: another run may find it free.
+  const down = scriptedFetch(() => new Response(null, { status: 503, statusText: 'Service Unavailable' }));
+  await assert.rejects(downloadWithRetry(FAKE_URL, dest, { fetchImpl: down, sleep: async () => {}, log: () => {} }),
+    (e) => e instanceof StepError && e.message.startsWith(`download failed: ${FAKE_URL} answered 503 Service Unavailable, 3 tries; run this same command again first`));
+});
+
+/** The id of a process that has ended (a child that ran and exited). */
+function deadPid() {
+  const r = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  assert.equal(r.status, 0);
+  return r.pid;
+}
+
+test('sweepStaleWork removes only real .install-<pid> folders whose process is gone', (t) => {
+  const root = tempDir();
+  const runtime = path.join(root, 'rt');
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(path.join(outside, 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(outside, 'deep', 'keep.txt'), 'must stay');
+  const make = (name) => {
+    fs.mkdirSync(path.join(runtime, name, 'unpacked', 'x'), { recursive: true });
+    fs.writeFileSync(path.join(runtime, name, 'unpacked', 'x', 'f.bin'), 'half a download');
+  };
+  // 111 and 112 are gone, 222 runs; the rest are not work folders of an install.
+  const untouched = ['.install-abc', '.install-0', '.install-012', '.install-99999999999', '.install-3000000000', '.install-555.bak', 'install-444', '.install-', PORTABLE_NODE.dir, 'hooks'];
+  for (const name of ['.install-111', '.install-112', '.install-222', ...untouched]) make(name);
+  fs.writeFileSync(path.join(runtime, '.install-333'), 'a file, not a folder');
+  let junction = true;
+  try { fs.symlinkSync(outside, path.join(runtime, '.install-666'), 'junction'); } catch (e) { junction = false; t.diagnostic(`no junction could be made (${e.code}): the link case did not run`); }
+  const alive = (pid) => pid === 222;
+  const before = fs.readdirSync(runtime).sort();
+
+  const planLines = [];
+  const plan = sweepStaleWork(runtime, { dryRun: true, alive, log: (l) => planLines.push(l) });
+  assert.deepEqual(plan.removed.map((p) => path.basename(p)).sort(), ['.install-111', '.install-112']);
+  assert.deepEqual(fs.readdirSync(runtime).sort(), before, 'a dry run removes nothing');
+  assert.ok(planLines.some((l) => l.startsWith('[plan] would remove ') && l.includes('.install-111')), planLines.join('\n'));
+
+  const lines = [];
+  const got = sweepStaleWork(runtime, { alive, log: (l) => lines.push(l) });
+  assert.deepEqual(got.removed.map((p) => path.basename(p)).sort(), ['.install-111', '.install-112']);
+  assert.deepEqual(got.kept.map((p) => path.basename(p)), ['.install-222']);
+  assert.deepEqual(got.failed, []);
+  assert.deepEqual(fs.readdirSync(runtime).sort(), before.filter((n) => n !== '.install-111' && n !== '.install-112'));
+  for (const name of ['.install-222', ...untouched]) assert.ok(fs.existsSync(path.join(runtime, name, 'unpacked', 'x', 'f.bin')), `${name} keeps its files`);
+  assert.equal(fs.readFileSync(path.join(runtime, '.install-333'), 'utf8'), 'a file, not a folder');
+  assert.equal(fs.readFileSync(path.join(outside, 'deep', 'keep.txt'), 'utf8'), 'must stay', 'nothing behind a link is removed');
+  if (junction) assert.ok(fs.lstatSync(path.join(runtime, '.install-666')).isSymbolicLink(), 'the junction itself stays');
+  assert.equal(lines.filter((l) => l.startsWith('[done] removed ')).length, 2, lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith('[note] ') && l.includes('.install-222') && l.includes('a process with id 222 is running') && l.includes('delete this folder by hand')), lines.join('\n'));
+  assert.equal(lines.length, 3, 'one line for each folder it looked at, none for the others');
+
+  // A folder that cannot be removed is reported; the caller goes on.
+  make('.install-777');
+  const failLines = [];
+  const failed = sweepStaleWork(runtime, { alive, log: (l) => failLines.push(l), remove: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } });
+  assert.deepEqual(failed.failed.map((p) => path.basename(p)), ['.install-777']);
+  assert.ok(failLines.some((l) => l.startsWith('[note] could not remove ') && l.includes('(EBUSY); delete it by hand')), failLines.join('\n'));
+  assert.ok(fs.existsSync(path.join(runtime, '.install-777')));
+
+  assert.deepEqual(sweepStaleWork(path.join(root, 'no-such-folder'), { log: () => assert.fail('nothing to say') }), { removed: [], kept: [], failed: [] });
+});
+
+test('sweepStaleWork: by default a folder is kept for a process that exists and removed for one that ended', () => {
+  const runtime = path.join(tempDir(), 'rt');
+  const gone = deadPid();
+  fs.mkdirSync(path.join(runtime, `.install-${gone}`), { recursive: true });
+  fs.mkdirSync(path.join(runtime, `.install-${process.pid}`), { recursive: true });
+  const got = sweepStaleWork(runtime, { log: () => {} });
+  assert.deepEqual(got.removed.map((p) => path.basename(p)), [`.install-${gone}`]);
+  assert.deepEqual(got.kept.map((p) => path.basename(p)), [`.install-${process.pid}`]);
+  assert.deepEqual(fs.readdirSync(runtime), [`.install-${process.pid}`]);
+});
+
+test('a killed install leaves its work folder behind, and the next sweep removes it', async () => {
+  const runtime = path.join(tempDir(), 'rt');
+  // A child that gets as far as the download and hangs there, as an install does when its tool's time limit ends it.
+  const code = `import { ensurePortableNode } from ${JSON.stringify(pathToFileURL(SCRIPT).href)};
+    const hold = setInterval(() => {}, 1000);
+    await ensurePortableNode({ runtime: process.argv[1], fetchFile: () => new Promise(() => {}) });
+    clearInterval(hold);`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code, runtime], { stdio: 'ignore', windowsHide: true });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  try {
+    const work = path.join(runtime, `.install-${child.pid}`);
+    for (let i = 0; i < 300 && !fs.existsSync(work); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(fs.existsSync(work), 'the child made its work folder');
+    assert.deepEqual(sweepStaleWork(runtime, { log: () => {} }).kept, [work], 'while the install runs its folder is kept');
+    child.kill('SIGKILL');
+    await exited;
+    assert.ok(fs.existsSync(work), 'a kill skips the cleanup: the folder stays');
+    const lines = [];
+    const got = sweepStaleWork(runtime, { log: (l) => lines.push(l) });
+    assert.deepEqual(got.removed, [work]);
+    assert.equal(fs.existsSync(work), false);
+    assert.deepEqual(lines, [`[done] removed ${work}: an install that was stopped left it (process ${child.pid} is gone)`]);
+  } finally {
+    child.kill('SIGKILL');
+    await exited;
+  }
+});
+
+test('nodePathProblem agrees with the rule deploy-kit applies to the Codex hook command', () => {
+  // Made-up folders; the short name with a tilde is how Windows writes a two-word user name without its space.
+  const plain = ['C:\\dir\\projects\\AutoSkills\\_private\\rt\\node-v24.22.2-win-x64\\node.exe', 'D:\\dir\\a-b_c.d\\node.exe', 'C:\\dir\\ADALOV~1\\projects\\AutoSkills\\_private\\rt\\x\\node.exe', 'C:\\dir\\c++\\node.exe'];
+  const odd = [
+    ['C:\\dir\\Ada Lovelace\\projects\\AutoSkills\\_private\\rt\\x\\node.exe', 'a space'],
+    ['C:\\dir\\\u5f20\u4e09\\projects\\AutoSkills\\_private\\rt\\x\\node.exe', '"\u5f20", "\u4e09"'],
+    ['C:\\dir\\work (old)\\AutoSkills\\_private\\rt\\x\\node.exe', 'a space, "(", ")"'],
+    ['C:\\dir\\it\'s\\node.exe', '"\'"'],
+    ['C:\\dir\\R&D\\node.exe', '"&"'],
+    ['C:\\dir\\caf\u00e9\\node.exe', '"\u00e9"'],
+  ];
+  for (const p of plain) {
+    assert.equal(PLAIN_COMMAND_WORD.test(slash(p)), true, p);
+    assert.equal(nodePathProblem(p), null, p);
+  }
+  for (const [p, found] of odd) {
+    assert.equal(PLAIN_COMMAND_WORD.test(slash(p)), false, p);
+    const said = nodePathProblem(p);
+    assert.ok(said.startsWith(`the portable Node would go to ${slash(p)}, and the hooks cannot use that path: it has ${found}; `), said);
+    assert.ok(said.includes(`Clone the kit into a folder whose whole path is like that (for example ${plainCloneExample()}, not a folder under a user name`), said);
+  }
+  // The example is on this machine's system drive and is itself a path the hooks can use.
+  assert.equal(plainCloneExample('E:'), ['E:', 'projects', 'AutoSkills'].join('\\'));
+  for (const odd of [undefined, '', 'C', 'C:\\', 'my drive:']) assert.equal(plainCloneExample(odd), ['C:', 'projects', 'AutoSkills'].join('\\'), String(odd));
+  assert.equal(nodePathProblem(path.win32.join(plainCloneExample(), '_private', 'rt', PORTABLE_NODE.dir, 'node.exe')), null);
+  const configured = nodePathProblem('C:\\dir\\my tools\\node.exe', { configuredIn: 'C:\\dir\\_private\\kit-local.json' });
+  assert.ok(configured.startsWith('the local config C:\\dir\\_private\\kit-local.json names the portable Node C:/dir/my tools/node.exe, and the hooks cannot use that path: it has a space; '), configured);
+  assert.match(configured, /update portable_node in the config$/);
 });
 
 test('downloadWithRetry: the real fetch survives a server that drops the first connection', async () => {
@@ -403,7 +569,10 @@ test('a fresh install runs end to end, and a second run changes nothing', { skip
   // The installer's own summary, not deploy-kit's lines.
   assert.match(r1.stdout, /^roll back with \(in .+\): node scripts\/deploy-kit\.mjs --rollback \S+/m);
   assert.match(r1.stdout, /^Left for you:$/m);
+  assert.match(r1.stdout, /^ {2}1\. Quit and reopen Claude Code and Codex \(quit the apps, not only their windows\)/m);
   assert.match(r1.stdout, /^ {2}2\. Codex: open \/hooks/m);
+  // What pushing from Codex needs from the user: his own sign-in, an HTTPS origin, the words to say, his own click.
+  assert.match(r1.stdout, /^ {2}4\. To push to GitHub from Codex \(an interactive session on Windows\): sign in to GitHub yourself once in a normal terminal, keep origin an https:\/\/github\.com\/<owner>\/<repo> address, then say "把当前分支推到 GitHub" in the repository and answer the confirmation window yourself\./m);
   const cfg = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
   assert.equal(cfg.restore_tool, fwd(path.join(REPO, 'scripts', 'restore.mjs')));
   assert.equal(cfg.portable_node, fwd(path.join(sb.runtime, PORTABLE_NODE.dir, 'node.exe')));
@@ -459,6 +628,60 @@ test('a portable Node zip with the wrong hash stops the install before anything 
   assert.equal(fs.existsSync(sb.localConfig), false, 'no local config');
   assert.deepEqual(treeHash(sb.home), {}, 'nothing deployed');
   assert.ok(fs.existsSync(bogus), 'the --node-zip file stays');
+});
+
+test('a place for the portable Node that the hooks cannot use stops the install before the download', { skip: WINDOWS_ONLY }, () => {
+  const sb = sandbox({ node: false });
+  // A stand-in zip: were the check missing, the run would end at the hash check (exit 1), not at nodejs.org.
+  const bogus = path.join(sb.root, PORTABLE_NODE.archive);
+  fs.writeFileSync(bogus, 'not a node archive');
+  const spaced = path.join(sb.root, 'my rt');
+  const args = sb.args.map((a) => (a === sb.runtime ? spaced : a));
+  const before = treeHash(sb.root);
+  for (const extra of [[], ['--dry-run']]) {
+    const r = run([...args, '--node-zip', bogus, ...extra]);
+    assert.equal(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout, /^\[path\] the portable Node would go to .*\/my rt\/node-v[\d.]+-win-x64\/node\.exe, and the hooks cannot use that path: it has a space; /m);
+    assert.ok(r.stdout.includes(`Clone the kit into a folder whose whole path is like that (for example ${plainCloneExample()}, `), r.stdout);
+    assert.match(r.stdout, /^install stopped: the hooks cannot use the portable Node at that path; nothing was downloaded or changed\.$/m);
+    assert.doesNotMatch(r.stdout, /install 3\/6/);
+    assert.doesNotMatch(r.stdout + r.stderr, /SHA-256 mismatch/);
+    assert.deepEqual(treeHash(sb.root), before, 'nothing was written: no runtime area, no local config, nothing deployed');
+  }
+  // The same for a local config that already names a portable Node at such a path.
+  const odd = path.join(sb.root, 'odd place', 'node.exe');
+  fs.mkdirSync(path.dirname(odd), { recursive: true });
+  fs.writeFileSync(odd, 'fake');
+  fs.writeFileSync(sb.localConfig, JSON.stringify({ portable_node: fwd(odd) }));
+  const all = treeHash(sb.root);
+  const r = run(sb.args);
+  assert.equal(r.status, 2, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stdout, /^\[path\] the local config .*kit-local\.json names the portable Node .*\/odd place\/node\.exe, and the hooks cannot use that path: it has a space; /m);
+  assert.match(r.stdout, /update portable_node in the config$/m);
+  assert.deepEqual(treeHash(sb.root), all);
+});
+
+test('an install removes the work folder a killed install left and keeps the one of a running process', { skip: WINDOWS_ONLY }, () => {
+  const sb = sandbox();
+  const gone = path.join(sb.runtime, `.install-${deadPid()}`);
+  const running = path.join(sb.runtime, `.install-${process.pid}`);
+  for (const dir of [gone, running]) {
+    fs.mkdirSync(path.join(dir, 'unpacked'), { recursive: true });
+    fs.writeFileSync(path.join(dir, PORTABLE_NODE.archive), 'half a download');
+  }
+  const before = treeHash(sb.root);
+  const dry = run([...sb.args, '--dry-run']);
+  assert.equal(dry.status, 0, `${dry.stdout}\n${dry.stderr}`);
+  assert.ok(dry.stdout.includes(`[plan] would remove ${gone}: an install that was stopped left it`), dry.stdout);
+  assert.deepEqual(treeHash(sb.root), before, 'the dry run removes nothing');
+
+  const r = run(sb.args);
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.ok(r.stdout.includes(`[done] removed ${gone}: an install that was stopped left it`), r.stdout);
+  assert.ok(r.stdout.includes(`[note] ${running} stays: a process with id ${process.pid} is running`), r.stdout);
+  assert.match(r.stdout, /AutoSkills is installed/);
+  assert.deepEqual(leftovers(sb.runtime), [path.basename(running)]);
+  assert.ok(fs.existsSync(path.join(running, PORTABLE_NODE.archive)), 'the kept folder keeps its files');
 });
 
 test('--dry-run writes nothing', { skip: WINDOWS_ONLY }, () => {

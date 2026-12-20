@@ -58,7 +58,7 @@ node scripts/install.mjs --dry-run
 ## 前提
 
 - **系统**：原生 Windows。套件只在 Windows 上部署和测过；钩子的命令行和便携 Node 都按 Windows 写。macOS 和 Linux 上只有 `scripts/bootstrap.sh`（构建和注册 project-manager），套件的其余部分没有在那里跑过。
-- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和发布确认窗只在 Claude Code 上有。
+- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和发布的确认窗只在 Claude Code 上有；推送两个平台都能做（Codex 上的入口是 v3.2.0 之后加的，还没有发布，部署 main 才有），确认的方式不同，见[怎么推送和发布](#怎么推送和发布)。
 - **工具**：Git、Windows PowerShell、npm、系统 Node 20 以上（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：安装器 `scripts/install.mjs` 自动下载它，按仓库里写死的 SHA-256 校验后才解压（[INSTALL.md](INSTALL.md)）。
 - **一个 Windows 账户**：护栏只防误操作，不做隔离（见[残余风险](#残余风险)）。
 
@@ -171,7 +171,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 同一个 Windows 账户下，护栏只防误操作，不承诺隔离（见[残余风险](#残余风险)）。
 
 - **守卫钩子** `hooks/guard.mjs`（PreToolUse，两个平台共用）：
-  1. 推送和发布：git push 的各种写法、gh 的写操作（repo、release、pr、workflow 里读以外的子命令）、带写方法的 gh api、npm publish。Claude 上六种权限模式（default、acceptEdits、plan、跳过权限 bypassPermissions、自动模式 auto、dontAsk）守卫都回“询问”，由 Claude Code 弹出确认窗，你点同意才执行（开着窗口时只有跳过权限的模式有人看过弹窗；dontAsk 按它的设计多半会把要问的调用直接拒掉）；读不出模式时、长跑驱动起的会话里、Codex 上，照旧拒绝。删仓库、改可见性这类撤不回来的操作也在里面，窗里的命令请看清再点；
+  1. 推送和发布：git push 的各种写法、gh 的写操作（repo、release、pr、workflow 里读以外的子命令）、带写方法的 gh api、npm publish。Claude 上六种权限模式（default、acceptEdits、plan、跳过权限 bypassPermissions、自动模式 auto、dontAsk）守卫都回“询问”，由 Claude Code 弹出确认窗，你点同意才执行（开着窗口时只有跳过权限的模式有人看过弹窗；dontAsk 按它的设计多半会把要问的调用直接拒掉）；读不出模式时、长跑驱动起的会话里、Codex 上，照旧拒绝（Codex 上要推送不写这些命令，走专用入口，见[怎么推送和发布](#怎么推送和发布)）。删仓库、改可见性这类撤不回来的操作也在里面，窗里的命令请看清再点；
   2. 拦写进登记只读目录的 Edit、Write、NotebookEdit（Codex 是 apply_patch），按真实路径比较；
   3. 拦子代理（带 agent_id 的调用）调账本写工具和 `set_project_dir`；
   4. 在本仓库拦带 `-x` 或 `-X` 的 git clean（保护 `_private/` 里的运行区和部署备份）。
@@ -243,7 +243,7 @@ node scripts/check-kit.mjs
 
 要求 `origin` 是唯一的 `https://github.com/组织名或用户名/仓库名.git` 地址（可省略 `.git`），且已由本人登录。入口只支持普通 ASCII 分支名，不接受 SSH 地址、地址改写、标签、强推、发布或无人值守。Git 对该地址关闭了证书校验（`http.sslVerify`）或用 `http.curloptResolve` 指定了解析时停止；代理设置（`http.proxy`、`HTTPS_PROXY`、`ALL_PROXY`）认不出来时也停止。推送本身最多等十分钟，其余 Git 调用仍是两分钟；超过十分钟入口不再等待，报告远端结果未核实，后台的 Git 可能仍在发送，请稍后核对远端再决定是否重新请求。推送后会读回远端提交号。若无法核实，先检查远端，不能自动重试。
 
-[确认入口](skills/project-next/github-push.mjs)随技能部署。它使用独立的 Windows 窗口。[Codex 原生钩子](https://learn.chatgpt.com/docs/hooks#pretooluse)目前不支持 `permissionDecision: "ask"`，直接推送命令仍由原有规则和守卫拦截。此功能需要可信的本地桌面、Git 安装、仓库配置与钩子，无法防御恶意本地进程或桌面自动点击。入口按 Windows 加载系统库的位置找系统工具，不读 `SystemRoot`；调用 Git 和 PowerShell 前去掉 `GIT_`、`OPENSSL_`、`DOTNET_` 开头的变量，以及已知能往 Git 的 TLS 库、PowerShell 或凭据助手里加载代码、换证书来源、导出密钥或留下跟踪记录的变量（名单在入口文件开头，不保证穷尽）。凭据助手要靠这些变量才能启动，或公司根证书靠 `SSL_CERT_FILE`、`OPENSSL_CONF` 指定时，推送会失败并报告未核实；证书改用 Git 配置 `http.sslCAInfo` 指定。仍然要信任的有：`PATH` 上找到的 Git（窗口里列出它的位置）；Git 的系统、用户和仓库配置，连同它们指定的凭据助手和证书；`HOME`、`USERPROFILE`、`XDG_CONFIG_HOME` 这类决定 Git 配置位置的变量；钩子和用 shell 写的凭据助手运行时读的变量（如 `BASH_ENV`）；启动 Node 时的选项。窗口里列出了代理时，推送可能经它转发（`http.proxy` 设成空值或 `NO_PROXY` 排除了 GitHub 时 Git 并不用它，窗口照样列出）。同一用户的进程本来就能读出已保存的 GitHub 凭据。无人值守标记只覆盖已标记的会话，交互窗口仍须本人操作。
+[确认入口](skills/project-next/github-push.mjs)随技能部署。它使用独立的 Windows 窗口。[Codex 原生钩子](https://learn.chatgpt.com/docs/hooks#pretooluse)目前不支持 `permissionDecision: "ask"`，直接推送命令仍由原有规则和守卫拦截。此功能需要可信的本地桌面、Git 安装、仓库配置与钩子，无法防御恶意本地进程或桌面自动点击。入口按 Windows 加载系统库的位置找系统工具，不读 `SystemRoot`；调用 Git 和 PowerShell 前去掉 `GIT_`、`OPENSSL_`、`DOTNET_` 开头的变量，以及已知能往 Git 的 TLS 库、PowerShell 或凭据助手里加载代码、换证书来源、导出密钥或留下跟踪记录的变量。Git for Windows 调用凭据助手（试过按名字配置的、`!` 开头的命令行和 `.cmd` 文件三种）和钩子时要起它自带的 sh，Perl 写的钩子用它自带的 perl，这两个解释器启动时读的变量也一并去掉：`SHELLOPTS`、`BASHOPTS`、`PS4`、`BASH_` 开头的（`BASH_ENV` 和导出的函数）、`ENV`、`PROMPT_COMMAND`、`CDPATH`、`LD_PRELOAD`、`PERL5` 开头的、`PERLLIB` 和 `SSH_ASKPASS` 开头的；`ComSpec` 改按系统目录给定。按 Git 2.42.0.windows.2 实测，`SHELLOPTS` 配 `PS4`、导出的函数、`BASH_ENV`、`CDPATH`、`PERL5OPT` 都能让调用方给的代码在这些解释器里运行，其中前两种在按名字配置的凭据助手那条路上也会运行（实测用的是替身助手；默认的凭据管理器 `manager` 就是按名字配置的）；`LD_PRELOAD` 指名的库，sh、bash 和 perl 启动时都会去加载（只试过不存在的文件：三个都在运行任何内容之前报致命错误退出，作钩子时 Git 照样往下走）；`.cmd` 写的凭据助手由 `ComSpec` 指名的程序来运行。名单在入口文件开头，不保证穷尽。凭据助手或钩子要靠这些变量才能运行，或公司根证书靠 `SSL_CERT_FILE`、`OPENSSL_CONF` 指定时，推送会失败并报告未核实；证书改用 Git 配置 `http.sslCAInfo` 指定。仍然要信任的有：`PATH` 上找到的 Git（窗口里列出它的位置）；Git 的系统、用户和仓库配置，连同它们指定的凭据助手、钩子和证书；`HOME`、`HOMEDRIVE` 加 `HOMEPATH`、`XDG_CONFIG_HOME` 这几个决定 Git 读哪份用户配置的变量（实测把其中一个指到别处，Git 就改读那里的配置和它指定的凭据助手；只改 `USERPROFILE` 时这台 Git 没有改读；入口分不出这是你长期设的还是调用方临时改的）；别的用户目录和临时目录变量（`USERPROFILE`、`TEMP`、`TMP` 等），原样传给 Git 和凭据助手；钩子用到的、Git 没有自带的解释器所读的变量（`NODE_OPTIONS`、`PYTHONPATH` 之类）；`MSYS`、`CYGWIN`（只试过一种崩溃场景，没有看到调用方指名的程序被运行）和 `CURL_SSL_BACKEND`（实测没有改变这台 Git 用的 TLS 库）；启动 Node 时的选项。窗口里列出了代理时，推送可能经它转发（`http.proxy` 设成空值或 `NO_PROXY` 排除了 GitHub 时 Git 并不用它，窗口照样列出）。同一用户的进程本来就能读出已保存的 GitHub 凭据。无人值守标记只覆盖已标记的会话，交互窗口仍须本人操作。
 
 **Claude Code 推送**：在开着窗口的会话里说一句“把 <分支> 推上去”。代理从 origin 取地址，写完整地址推送；守卫弹出确认窗，你看清推到哪个地址、哪个分支，点同意才推，点拒绝就不推。每次推送点一次。六种权限模式下守卫回的都是询问。开着窗口时只有跳过权限的模式有人看过弹窗；自动模式（auto）里是分类器替人回答提示，钩子的询问会不会每次都送到确认窗还没有人看过，头一次在这个模式下推送时请留意是不是你自己点的（量过什么、哪些没人看过，见 [docs/push-consent-probe.md](docs/push-consent-probe.md)）。长跑驱动起的会话带着无人值守的标记（环境变量 `AUTOSKILLS_UNATTENDED=1`），守卫见到就直接拒绝推送；别的无头会话（`claude -p`）里没有人能点，推不了。
 
@@ -278,13 +278,21 @@ git push (git remote get-url origin) <分支>
 - **Codex 上守卫起不来时会放行**：便携 Node 不见、`guard.mjs` 加载出错或 shell 找不到命令时，守卫没有任何输出、退出码也不是 2，Codex 就放行（Claude 照样拦）。这是 Codex 上出错即拦截剩下的缺口，由检查脚本的命令行实测和守卫心跳发现。
 - **Codex 钩子需要信任。** 检查脚本会检查处理器和 `trusted_hash` 格式，并试跑已登记的命令。它不会重新计算信任哈希。更新后请在 `/hooks` 里核对，并查看实际调用产生的心跳。
 - **Codex 规则只挡简单命令**：`git -C`、`bash -lc` 或 `powershell -Command` 包裹的命令、用 `;` 串起来的复合命令都匹配不到，只剩钩子和 pushurl 兜底。
-- **间接执行能绕过守卫**：写进脚本文件再运行、Invoke-Expression、编码过的命令，守卫都看不到原命令。
+- **间接执行能绕过守卫**：写进脚本文件再运行（`bash push.sh`、`./push.ps1`、`pwsh -File`）、Invoke-Expression、编码过的命令（`-EncodedCommand`），守卫都看不到原命令。PowerShell 7 的 `-CommandWithArgs`（`-cwa`）也一样：7.7.1 上实测它会执行后面的文本，守卫不认这个参数（Windows PowerShell 5.1 没有它）。
+- **运行时才拼出来的命令读不出**：程序名或子命令放在变量里（`$g push`、`& $git push`）、由命令替换产生（`git $(echo push)`）、内容只在运行时才有的 eval（`eval "$cmd"`；内容写明了的 eval 守卫会读）、在这条命令之外定义的 git 和 gh 别名。
+- **没登记的启动器后面的命令不读**：守卫会去掉 env、command、builtin、exec、nohup、winpty、time、sudo、nice、timeout、xargs 这些前缀，也会拆开 `bash -c`、`sh -c`、写明内容的 eval、`powershell -Command`、`cmd /c` 和 Start-Process。别的能再起一个程序的命令（`stdbuf`、`setsid`、`script -c`、`busybox sh -c`、`cmd /c call` 之类）后面跟的命令不读。
+- **PowerShell 里的弯引号不当引号读**：PowerShell 把 U+2018、U+2019、U+201A、U+201B 和 U+201C、U+201D、U+201E 当引号（Windows PowerShell 5.1 和 PowerShell 7.7.1 上逐个字符看过分词结果，两边相同），用弯引号把 git 和 push 包起来在那里照样是推送；守卫把这些字符当普通字符。
+- **PowerShell 里的长横线也算参数前缀**：两个版本都把 U+2013、U+2014、U+2015 当成参数开头的 `-`。实测用长横线写的 `powershell –Command "…"` 照样执行后面的命令；`Start-Process –FilePath git …` 这种写法，分词结果里长横线开头的也是参数（只看了分词，没有执行）。守卫只认 `-` 和 `/`，这样写的命令读不出。
+- **PowerShell 7 只用探针量过**：用免安装的 7.7.1 重跑了守卫的解析探针；上面 `-CommandWithArgs` 和长横线两条，是另外执行无害命令试的。断词的空白字符和 Windows PowerShell 5.1 完全一样（基本多文种平面里 ASCII 和代理区之外的码位逐个对过，都是守卫认的那 19 个）；7 才有的 `&&`、`||`、结尾的 `&`、`?:`、`??` 守卫都读得出。没有在拿 PowerShell 7 当 shell 的会话里跑过守卫：开发用的这台电脑 PATH 上没有 `pwsh`。
+- **经 shell 命令写只读目录拦不住**：规则 2 只看 Edit、Write 这类写工具和 apply_patch 的补丁。用 Bash 或 PowerShell 命令往只读目录里写，或用 shell 的 here-doc 把补丁喂给 apply_patch，守卫看不到。
 - **here-doc 和 here-string 的正文不检查**：未加引号的 bash here-doc 和 PowerShell 的 `@"..."@` 里，命令替换照样会执行，守卫看不到；真正挡推送的是 `pushurl = no_push`。
 - **Codex 这边没有读拦截**：客户数据目录的 Read 只靠 Claude 的 deny 规则。
 - **子代理写账本的拦截依赖 agent_id**：哪个平台版本不带了，规则 3 就分不出子代理和主会话。
 - **Codex 里有守卫看不到的写入工具**：`mcp__node_repl__js`、`mcp__artifact_session__js` 不在 Codex 钩子的 matcher 里；第 1 批子代理只读，所以只记为风险。
 - **校验者权限。** Codex 优先使用隔离历史的只读校验者。需要单独启动 `codex exec` 时，Windows 上的只读沙箱效果仍需在目标环境核验。
 - **验收原话的记录只能事后核对，不是身份证明**：同一账户下代理也能写这份记录。
+- **符号链接只测了一部分**：守卫按真实路径比较，junction 和 Windows 自带的一个目录符号链接（`All Users`）上实测两个方向都能拦。开发用的这台电脑建不了符号链接（没开开发者模式，会话也没有提升权限），所以文件符号链接没测过，`verify` 遇到链接的那条路只用替身测过，测试输出里会说明走的是替身。
+- **别的系统没测过**：`tests/kit` 里要 Windows 的 shell、路径写法或安装流程的用例在别的系统上按设计跳过，其余用例也没有在 macOS 或 Linux 上跑过。
 - **测量是冒烟级**：基线和第 1 批每组各跑 1 次；长跑驱动的真实试跑也只跑了 1 次（[docs/finish-trial.md](docs/finish-trial.md)）。
 
 ---

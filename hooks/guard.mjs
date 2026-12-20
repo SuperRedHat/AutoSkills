@@ -48,8 +48,9 @@
 //     with onFailure: "block".
 //   - --platform codex (the Codex registration): the deny JSON above, exit 0. Its reason starts with
 //     ERROR_DENY_MARK, then names the error. Codex blocks on exit 2 only, and Windows PowerShell 5.1 -Command
-//     turns a native exit 2 into 1 (AS3-125), while exit 0 with the JSON passes through every shell
-//     unchanged and Codex honoured that JSON in C0. Which shell Codex runs hooks in is not known.
+//     turns a native exit 2 into 1 (AS3-125; PowerShell 7.7.1 -Command does the same, AS3-420), while exit 0
+//     with the JSON passes through every shell unchanged and Codex honoured that JSON in C0. Which shell
+//     Codex runs hooks in is not known.
 // Exit codes: 0 = decided (allow or deny), or an error under --platform codex. 2 = an error otherwise.
 // So a broken hook-config.json blocks every matched call until it is fixed; check-kit validates that file
 // and reports a failing selftest and a missing or old heartbeat. A guard that never starts is not covered
@@ -89,9 +90,11 @@
 // words joined and read once more as Bash), powershell/pwsh -Command, cmd /c (also written //c, as Git Bash
 // needs it) and Start-Process. The PowerShell & call operator separates like any & does, so "& git push" is
 // git push. In PowerShell text a no-break space, U+0085 and the Unicode space, line and paragraph separators end
-// a word as a space does (PS_SPACE, as Windows PowerShell 5.1 splits them; PowerShell 7 was not measured); in
+// a word as a space does (PS_SPACE: the 19 code points beyond ASCII at which Windows PowerShell 5.1.26100 and
+// PowerShell 7.7.1 end a word; every code point of the BMP was tried in both and they agree, AS3-420); in
 // Bash text they are part of the word. What follows such a blank is read as PowerShell reads it: a # there
-// starts a comment, -X GET is a read.
+// starts a comment, -X GET is a read. The spellings only PowerShell 7 has (&& and ||, a trailing &, ?: and ??)
+// were tried as well: the commands in them are read.
 //
 // Rule 1, push and publish:
 //   - git push in every spelling: -C, -c, --git-dir, --work-tree, git.exe or a full path to git, the
@@ -131,16 +134,22 @@
 //
 // Known gaps, ADR-006 §4 residual risks. The guard does not pretend to catch them:
 //   - indirect execution: a push written into a script file and then run (bash push.sh, ./push.ps1,
-//     pwsh -File), Invoke-Expression, encoded commands (-EncodedCommand);
+//     pwsh -File), Invoke-Expression, encoded commands (-EncodedCommand), and the -CommandWithArgs (-cwa)
+//     parameter of PowerShell 7 (7.7.1 runs the text after it; Windows PowerShell 5.1 does not know it);
 //   - commands built at run time: variables ($g push, & $git push), substitutions that produce the
 //     subcommand (git $(echo push)), eval of text that exists only at run time (eval "$cmd",
 //     eval "$(make-cmd)"; eval of text that is written out is read), git and gh aliases defined outside
 //     the command.
 //   - programs that start another program and have no entry in WRAPPERS or among the unwrapped shells:
 //     stdbuf, setsid, script -c, busybox sh -c, cmd /c call and the like. The command behind them is not read.
-//   - typographic quotes in PowerShell text: Windows PowerShell 5.1 reads U+2018, U+2019, U+201A and U+201C,
-//     U+201D, U+201E as quote characters, so git followed by push in such quotes is a push there; the guard
-//     reads them as ordinary characters.
+//   - typographic quotes in PowerShell text: Windows PowerShell 5.1 and PowerShell 7.7.1 read U+2018, U+2019,
+//     U+201A, U+201B and U+201C, U+201D, U+201E as quote characters, so git followed by push in such quotes is
+//     a push there; the guard reads them as ordinary characters.
+//   - typographic dashes where a PowerShell parameter starts: both versions take U+2013, U+2014 and U+2015 for
+//     the "-" of a parameter: on their own command line (powershell <en dash>Command "git push" runs it;
+//     tried by running a harmless command) and for cmdlet parameters in PowerShell text (the tokenizer reads
+//     Start-Process <en dash>FilePath git ... as parameters; parsed only). The guard knows a parameter only by
+//     "-" or "/", so the command after such a parameter is not read.
 //   - $( ) and backtick substitutions inside an unquoted bash here-doc, and $( ) inside a PowerShell
 //     @"..."@ here-string body (see Parsing above); pushurl = no_push is the backstop.
 //   - writes into a read-only folder through a shell command (Bash, PowerShell, a patch fed to apply_patch
@@ -677,7 +686,8 @@ const PS_VALUE_PARAMS = [['executionpolicy', 2], ['ep', 2], ['windowstyle', 1], 
   ['if', 2], ['configurationname', 4], ['workingdirectory', 2], ['wd', 2], ['psconsolefile', 2], ['version', 1], ['settingsfile', 2], ['custompipename', 2]];
 
 // powershell -Command <text...> (the rest of the line is the command); powershell.exe also takes a bare
-// first argument as a command. -File, -EncodedCommand and pwsh's bare first argument (a file) are gaps.
+// first argument as a command. -File, -EncodedCommand, pwsh's bare first argument (a file), pwsh's
+// -CommandWithArgs (-cwa) and a parameter written with a typographic dash are gaps.
 function unwrapPowerShell(name, args, depth, acc) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];

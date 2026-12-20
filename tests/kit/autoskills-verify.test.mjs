@@ -862,8 +862,9 @@ describe('whether a pass still stands', () => {
     const link = path.join(p.proj, 'link.txt');
     try {
       fs.symlinkSync('data.txt', link);
-    } catch {
+    } catch (e) {
       // This account may not make links (Windows without the right): an untracked file that lstat reports as a link.
+      t.diagnostic(`no symlink could be made here (${e.code}): a plain file that lstat is made to report as a link stands in for it; a real link was not read`);
       fs.writeFileSync(link, 'stands in for a link\n');
       const real = fs.lstatSync;
       t.mock.method(fs, 'lstatSync', (file, ...rest) => {

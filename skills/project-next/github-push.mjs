@@ -16,7 +16,21 @@ const unsafeDisplay = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
 // DOTNET_, APPDOMAIN_MANAGER_, PSModulePath); and the names this entry sets itself. Windows names ignore case,
 // so they are matched that way. PATH, the profile folders and the proxy variables stay: Git cannot work without
 // the first two, and the proxy is shown in the window.
-const droppedEnv = /^(GIT_.*|OPENSSL_.*|SSL_CERT_FILE|SSL_CERT_DIR|SSLKEYLOGFILE|GCM_TRACE.*|COR_.*|CORECLR_.*|COMPLUS_.*|DOTNET_.*|APPDOMAIN_MANAGER_.*|PSModulePath|SystemRoot|windir|GCM_INTERACTIVE|AUTOSKILLS_PUSH_DISPLAY)$/is;
+// Git for Windows also starts its own sh for a credential helper (tried: one named in the config, as the stock
+// "manager" is, a ! command line and a .cmd file) and for hooks, and its own perl for hooks written in Perl.
+// Measured on Git 2.42.0.windows.2 with bash 5.2.15 and perl 5.36.1 (AS3-418): planted code runs there through
+// SHELLOPTS=xtrace with PS4, an exported function (BASH_FUNC_name%%), BASH_ENV (bash hooks), CDPATH (a hook
+// that steps into a folder) and PERL5OPT with PERLLIB or PERL5DB. sh, bash and perl try to load the library
+// LD_PRELOAD names when they start (tried with a missing file only: each ends with a fatal error before it
+// runs anything, and Git goes on as if the hook had passed). sh runs a .cmd helper with the program ComSpec
+// names, so ComSpec is set from the system folder like SystemRoot. ENV, PROMPT_COMMAND and PERL5LIB (Git
+// unsets it) ran nothing in that measurement and BASHOPTS was not tried; they go as the same family. Plain Git
+// asks through SSH_ASKPASS when GIT_ASKPASS is not set; here GIT_ASKPASS is set, and the name goes as well.
+// Not dropped: the variables of interpreters Git does not bring (NODE_OPTIONS, PYTHONPATH and the like, for hooks
+// in those languages), MSYS and CYGWIN (error_start ran nothing in the one crash tried), CURL_SSL_BACKEND (it
+// did not change the TLS library of this Git), and the folders HOME, HOMEDRIVE with HOMEPATH and XDG_CONFIG_HOME,
+// which choose the global Git config: a value the user keeps there cannot be told from one a caller sets.
+const droppedEnv = /^(GIT_.*|OPENSSL_.*|SSL_CERT_FILE|SSL_CERT_DIR|SSLKEYLOGFILE|GCM_TRACE.*|COR_.*|CORECLR_.*|COMPLUS_.*|DOTNET_.*|APPDOMAIN_MANAGER_.*|PSModulePath|BASH_.*|BASHOPTS|SHELLOPTS|ENV|PS4|PROMPT_COMMAND|CDPATH|LD_PRELOAD|PERL5.*|PERLLIB|SSH_ASKPASS.*|ComSpec|SystemRoot|windir|GCM_INTERACTIVE|AUTOSKILLS_PUSH_DISPLAY)$/is;
 
 const dialog = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -136,7 +150,7 @@ export function main() {
   const system = systemDirectory();
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !droppedEnv.test(key))),
-    SystemRoot: path.dirname(system), windir: path.dirname(system),
+    SystemRoot: path.dirname(system), windir: path.dirname(system), ComSpec: path.join(system, 'cmd.exe'),
     GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
     GIT_ASKPASS: '', GIT_ALLOW_PROTOCOL: 'https', GIT_NO_REPLACE_OBJECTS: '1',
   };
