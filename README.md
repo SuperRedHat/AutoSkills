@@ -278,12 +278,12 @@ git push (git remote get-url origin) <分支>
 - **Codex 上守卫起不来时会放行**：便携 Node 不见、`guard.mjs` 加载出错或 shell 找不到命令时，守卫没有任何输出、退出码也不是 2，Codex 就放行（Claude 照样拦）。这是 Codex 上出错即拦截剩下的缺口，由检查脚本的命令行实测和守卫心跳发现。
 - **Codex 钩子需要信任。** 检查脚本会检查处理器和 `trusted_hash` 格式，并试跑已登记的命令。它不会重新计算信任哈希。更新后请在 `/hooks` 里核对，并查看实际调用产生的心跳。
 - **Codex 规则只挡简单命令**：`git -C`、`bash -lc` 或 `powershell -Command` 包裹的命令、用 `;` 串起来的复合命令都匹配不到，只剩钩子和 pushurl 兜底。
-- **间接执行能绕过守卫**：写进脚本文件再运行（`bash push.sh`、`./push.ps1`、`pwsh -File`）、Invoke-Expression、编码过的命令（`-EncodedCommand`），守卫都看不到原命令。PowerShell 7 的 `-CommandWithArgs`（`-cwa`）也一样：7.7.1 上实测它会执行后面的文本，守卫不认这个参数（Windows PowerShell 5.1 没有它）。
-- **运行时才拼出来的命令读不出**：程序名或子命令放在变量里（`$g push`、`& $git push`）、由命令替换产生（`git $(echo push)`）、内容只在运行时才有的 eval（`eval "$cmd"`；内容写明了的 eval 守卫会读）、在这条命令之外定义的 git 和 gh 别名。
-- **没登记的启动器后面的命令不读**：守卫会去掉 env、command、builtin、exec、nohup、winpty、time、sudo、nice、timeout、xargs 这些前缀，也会拆开 `bash -c`、`sh -c`、写明内容的 eval、`powershell -Command`、`cmd /c` 和 Start-Process。别的能再起一个程序的命令（`stdbuf`、`setsid`、`script -c`、`busybox sh -c`、`cmd /c call` 之类）后面跟的命令不读。
+- **间接执行能绕过守卫**：写进脚本文件再运行（`bash push.sh`、`./push.ps1`、`pwsh -File`）、Invoke-Expression、编码过的命令（`-EncodedCommand`），守卫都看不到原命令。
+- **运行时才拼出来的命令读不出**：程序名或子命令放在变量里（`$g push`、`& $git push`）、由命令替换产生（`git $(echo push)`）、内容只在运行时才有的 eval（`eval "$cmd"`；内容写明了的 eval 守卫会读）、在这条命令之外定义的 git 和 gh 别名。PowerShell 7 的 `pwsh -CommandWithArgs`（`-cwa`）后面的文本守卫会读，文本里单独成词的 `$args`、`@args`、`${args}`、`$args[n]` 也会用它后面的词代进去读；文本用 `param()` 或别的变量去接这些词时读不出。
+- **没登记的启动器后面的命令不读**：守卫会去掉 env、command、builtin、exec、nohup、winpty、time、sudo、nice、timeout、xargs 这些前缀，也会拆开 `bash -c`、`sh -c`、写明内容的 eval、`powershell -Command`、`pwsh -CommandWithArgs`、`cmd /c` 和 Start-Process。别的能再起一个程序的命令（`stdbuf`、`setsid`、`script -c`、`busybox sh -c`、`cmd /c call` 之类）后面跟的命令不读。
 - **PowerShell 里的弯引号不当引号读**：PowerShell 把 U+2018、U+2019、U+201A、U+201B 和 U+201C、U+201D、U+201E 当引号（Windows PowerShell 5.1 和 PowerShell 7.7.1 上逐个字符看过分词结果，两边相同），用弯引号把 git 和 push 包起来在那里照样是推送；守卫把这些字符当普通字符。
-- **PowerShell 里的长横线也算参数前缀**：两个版本都把 U+2013、U+2014、U+2015 当成参数开头的 `-`。实测用长横线写的 `powershell –Command "…"` 照样执行后面的命令；`Start-Process –FilePath git …` 这种写法，分词结果里长横线开头的也是参数（只看了分词，没有执行）。守卫只认 `-` 和 `/`，这样写的命令读不出。
-- **PowerShell 7 只用探针量过**：用免安装的 7.7.1 重跑了守卫的解析探针；上面 `-CommandWithArgs` 和长横线两条，是另外执行无害命令试的。断词的空白字符和 Windows PowerShell 5.1 完全一样（基本多文种平面里 ASCII 和代理区之外的码位逐个对过，都是守卫认的那 19 个）；7 才有的 `&&`、`||`、结尾的 `&`、`?:`、`??` 守卫都读得出。没有在拿 PowerShell 7 当 shell 的会话里跑过守卫：开发用的这台电脑 PATH 上没有 `pwsh`。
+- **PowerShell 的参数写法只按两个版本的实测来读**：长横线（U+2013、U+2014、U+2015）开头的参数、参数词两边的空白、pwsh 的双横线（`--Command`）、`-CommandWithArgs`，以及 Windows PowerShell 5.1 把第一个不认识的参数词连同后面的内容当成命令文本（`powershell "-x; git push"` 会在报错之后推送），都是在 Windows PowerShell 5.1.26100 和 PowerShell 7.7.1 上执行无害命令试出来的，守卫照试出来的结果读。别的版本没有试过。还有一种读不出：5.1 不认识的参数词只由字母组成时（比如 `-foo`），守卫没有 5.1 的参数清单，当它是开关接着往下读，藏在它后面带值参数的值里，或 `-File`、`-EncodedCommand` 之后的命令就读不出。`powershell -foo -ExecutionPolicy "; git push"` 这种写法在 5.1 上实测会执行后一条命令（pwsh 报用法错误，什么都不执行）。
+- **PowerShell 7 只用探针量过**：用免安装的 7.7.1 重跑了守卫的解析探针，上一条里的写法是另外执行无害命令试的。断词的空白字符和 Windows PowerShell 5.1 完全一样（基本多文种平面里 ASCII 和代理区之外的码位逐个对过，都是守卫认的那 19 个）；7 才有的 `&&`、`||`、结尾的 `&`、`?:`、`??` 守卫都读得出。没有在拿 PowerShell 7 当 shell 的会话里跑过守卫：开发用的这台电脑 PATH 上没有 `pwsh`。
 - **经 shell 命令写只读目录拦不住**：规则 2 只看 Edit、Write 这类写工具和 apply_patch 的补丁。用 Bash 或 PowerShell 命令往只读目录里写，或用 shell 的 here-doc 把补丁喂给 apply_patch，守卫看不到。
 - **here-doc 和 here-string 的正文不检查**：未加引号的 bash here-doc 和 PowerShell 的 `@"..."@` 里，命令替换照样会执行，守卫看不到；真正挡推送的是 `pushurl = no_push`。
 - **Codex 这边没有读拦截**：客户数据目录的 Read 只靠 Claude 的 deny 规则。
