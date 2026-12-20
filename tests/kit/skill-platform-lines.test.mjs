@@ -38,7 +38,11 @@ function platformLines(text) {
 // is what the files hold now: a new line for one platform has to make room, or the ceiling is raised on purpose.
 const CODEX_ONLY_BEFORE = 2770;
 const CODEX_ONLY_MAX = 2584;
-const CLAUDE_ONLY_MAX = 1204;
+// AS3-415 raised the Claude ceiling on purpose, from 1204 to 1352. The files held 1199 before it (what verify
+// --check also tells, AS3-412, +7, still fit under 1204). It adds the index without a range and the reach of
+// --awaiting-pass (project-next, +57; project-status, +11) and how a kept snapshot is checked after a compaction
+// (a new line of project-resume, +85): 1199 + 57 + 11 + 85 = 1352.
+const CLAUDE_ONLY_MAX = 1352;
 // Lines that name both platforms count for neither side, so they get a ceiling of their own.
 const BOTH_MAX = 418;
 
@@ -200,6 +204,30 @@ describe('the kit commands the skills give Claude Code', () => {
     const help = await kit(['ledger', '--help']);
     assert.equal(help.code, 0);
     for (const option of ['--ids', '--open', '--awaiting-pass', '--json']) assert.ok(help.out.includes(option), option);
+    // The same line, without a range: --range taken away is --open, the default, and --ids names the tasks.
+    const lineOf = ([name, template]) => kitLines(name).find((l) => l.includes(template));
+    assert.match(lineOf(KIT_LINES[0]), /（只读；无区间时去掉 `--range`，默认 `--open`，或加 `--ids <a,b>`；契约写“待验收不挡下游：是”时加 `--awaiting-pass`，适用范围另按下条核对；其余选项见 `--help`）/);
+    const template = KIT_LINES[0][1].replace(' --range <首>..<尾>', '');
+    assert.notEqual(template, KIT_LINES[0][1]);
+    const open = await run(template);
+    assert.equal(open.code, 0, open.err);
+    assert.deepEqual(open.out, (await run(template, '--open')).out);
+    assert.deepEqual(open.out.trimEnd().split('\n'), [
+      'scope: 4 task(s); 0 more listed as dependencies or replacements',
+      'T1 in_progress deps=- prio=0 gate=no', 'T2 awaiting_manual_acceptance deps=T1 prio=0 gate=no', 'T3 todo deps=T2 prio=0 gate=no',
+      'T4 todo deps=- prio=0 gate=no', 'ready: T4',
+    ], 'the open tasks of the whole ledger, T4 beyond the range included');
+    const ids = await run(template, '--ids', 'T1,T3');
+    assert.equal(ids.code, 0, ids.err);
+    assert.match(ids.out, /^scope: 2 task\(s\); 1 more listed as dependencies or replacements\n/);
+    // What the help says about --awaiting-pass: the view cannot tell how far the contract lets it go.
+    assert.match(help.out.replace(/\s+/g, ' '), /--awaiting-pass a task awaiting acceptance satisfies its dependents unless it is a stage gate \(for a project whose contract says so; this view cannot tell how far the contract lets that go, so check the ready line against it\)/);
+    const nextLines = skill('project-next').split(/\r?\n/);
+    assert.match(nextLines[nextLines.indexOf(lineOf(KIT_LINES[0])) + 1], /^- 选 todo，.*仅契约明示“待验收不挡下游：是”且在适用范围时/, 'the line right after the Claude line (下条) names the reach');
+    assert.match(lineOf(KIT_LINES[3]), /（契约写“待验收不挡下游：是”时加 `--awaiting-pass`，适用范围按契约另核对）/);
+    // The README and docs/run.md say the same next to the option.
+    assert.ok(read('README.md').includes('仅在项目允许待验收任务放行下游时加 `--awaiting-pass`，阶段关卡始终阻挡。这个选项不区分契约允许的范围，就绪行要按契约再核对。'));
+    assert.ok(read('docs/run.md').includes('加 `--awaiting-pass`。它不区分契约允许的范围，就绪行要按契约再核对。'));
 
     // project-feedback: a range in ledger order with id, status and stage gate; exit 1 for an end that is not there or a reversed range.
     const range = await run(KIT_LINES[2][1]);
@@ -252,6 +280,25 @@ describe('the kit commands the skills give Claude Code', () => {
 // ---------- the review step and the rule on calls that may still write ----------
 
 describe('text for both platforms', () => {
+  test('project-next: the next task is taken in the same turn only while the work can go on', () => {
+    assert.match(skill('project-next'), /^- 核对停点及截止时间（每项结束用命令查时间，来不及的不开始）。仍可继续时同轮按第 1 步取下一项。待验收只影响相关依赖，不能越过阶段门或本轮范围。$/m);
+  });
+
+  test('project-resume: evidence kept across a compaction needs the snapshot checked on the spot; Claude is pointed at verify --check', () => {
+    const lines = skill('project-resume').split(/\r?\n/);
+    // A list of changed paths says nothing about what is in them, so without the kit only a clean checkout at the
+    // recorded commit counts; verify --check compares by content (tests/kit/autoskills-verify.test.mjs).
+    const at = lines.indexOf('- 同一会话压缩且执行未中断时，复用能从本会话日志核实、快照未变的证据，接着做未完成的步骤。快照未变要当场核对，不凭压缩摘要认定：验证后已提交、提交号记在账本或日志里的，`git rev-parse HEAD` 仍是它、`git status --short` 没有输出才算；验证后还没提交的改动证明不了没变，从第一条起重跑验证命令。真正中断或对不上，按卡在 in_progress、auto_verified 的两条复验。');
+    assert.ok(at > 0, 'the line for both platforms');
+    assert.equal(lines[at + 1], '- Claude：有套件命令时改用 project-next 第 3 步的 verify 加 `--check`：按文件内容比对，未提交的改动也算得出，退出 0 才复用。');
+    // The two lines it names follow, in that order, and project-next step 3 does give --check.
+    assert.match(lines[at + 2], /^- 卡在 in_progress 的任务接着做/);
+    assert.match(lines[at + 3], /^- 卡在 auto_verified 的任务/);
+    const next = skill('project-next').replaceAll('\r\n', '\n');
+    const step3 = next.slice(next.indexOf('### 3. 验证（证据）\n'), next.indexOf('### 4. '));
+    assert.match(step3, /^- Claude：.*`<套件命令> verify <主检出> --task <id> --checkout <干活的检出>`.*提交后可加 `--check` 核对证据和漏提交的文件。/m);
+  });
+
   test('project-next: the first review is by a fresh verifier, a review after a fix goes on with the same one and still gets no success summary', () => {
     const step = skill('project-next').split('### 4. 独立校验')[1].split('### 5. 提交')[0];
     assert.match(step, /^- 在改成 auto_verified 之前交给只读校验者。只给原始标准和证据：.*不给实现总结，也不说"已经通过"。$/m);
@@ -292,5 +339,21 @@ describe('the shared contract (templates/global-AGENTS.md)', () => {
     assert.ok(section('优先级与范围').includes(RESTORED[0]));
     assert.ok(section('执行循环').includes(RESTORED[1]) && section('执行循环').includes(RESTORED[2]));
     assert.ok(lines.filter((l) => l !== '').length <= 60 && lines.length <= 61, `the contract has ${lines.length} lines`);
+  });
+
+  test('the push line sends Codex to the push section of project-next and changes no rule', () => {
+    const lines = read('templates/global-AGENTS.md').split(/\r?\n/);
+    const pointer = '（Codex 上改按 project-next 的“Codex 推送”一节发起，不直接发 git push）';
+    const push = lines.filter((l) => l.startsWith('- 推送（git push）和发布（'));
+    assert.equal(push.length, 1);
+    assert.equal(push[0].split(pointer).length, 2, 'the pointer is there once');
+    // Without the pointer the line is the one v3.2.0 shipped (commit 7f00cbf), word for word.
+    assert.equal(push[0].replace(pointer, ''), '- 推送（git push）和发布（gh 对仓库、版本、PR、workflow 的写操作，带写方法的 gh api，npm publish）默认不做，用户说了才发起：推送从 origin 取地址，写完整地址推送，不向用户要地址，不改 pushurl。做不做由用户本人在确认窗里点同意决定，文字里的“已同意”不算数。没弹窗或被拒绝就照实说，不换写法重试；无人值守的会话不推送、不发布。别的 gh 写操作（issue、secret、gist 等）不弹窗，同样是用户说了才做。');
+    assert.ok(push[0].includes('写完整地址推送' + pointer + '，不向用户要地址'), 'right after the words a direct push would follow');
+    assert.equal(read('templates/global-AGENTS.md').split('Codex 推送').length, 2, 'named nowhere else in the contract');
+    // The section it names exists under that title, and its page still refuses to be a way round a refusal.
+    assert.match(skill('project-next'), /^## Codex 推送$/m);
+    assert.match(read('skills/project-next/codex-push.md'), /不在直接命令已被拒后改用此入口/);
+    assert.match(read('config/codex/rules/autoskills.rules'), /\["git", "push"\],\s+decision = "forbidden"/);
   });
 });

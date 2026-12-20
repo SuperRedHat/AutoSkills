@@ -1,6 +1,6 @@
 # 安装 AutoSkills（写给代理）
 
-使用者对你（Claude Code 或 Codex）说“帮我从 https://github.com/SuperRedHat/AutoSkills 部署这个项目”或者“装 AutoSkills”时，照这一页做。全程不用使用者自己敲命令。要他动手的只有三件：回答你的权限提示；缺前提时同意安装；装完以后在 Codex 里信任一次钩子。
+使用者对你（Claude Code 或 Codex）说“帮我从 https://github.com/SuperRedHat/AutoSkills 部署这个项目”或者“装 AutoSkills”时，照这一页做。全程不用使用者自己敲命令。要他动手的只有三件：回答你的权限提示；缺前提时同意安装；装完以后在 Codex 里信任一次钩子。只有你自己也下载不了便携 Node 这种极少见的情况，才请他用浏览器下载，见第 4 节。
 
 仓库根目录的 `AGENTS.md` 和 `CLAUDE.md` 是开发 AutoSkills 本身的项目契约，只管在维护者电脑上开发它的会话，不管安装。装 AutoSkills 照本页做。
 
@@ -20,7 +20,9 @@
 |---|---|---|
 | git | `git --version` | `winget install Git.Git` |
 | Node.js 20 以上 | `node -v` | `winget install OpenJS.NodeJS.LTS` |
-| Claude Code 或 Codex 的命令行，至少一个 | `where claude`、`where codex` | 照各自的官方说明装好命令行 |
+| npm | `npm -v` | 随 Node.js 一起装；缺了就重装 Node.js LTS，同上一行 |
+| Windows PowerShell（`powershell.exe`） | `where.exe powershell` | Windows 自带，一般不缺；PATH 里找不到时告诉使用者，不要装别的版本顶替 |
+| Claude Code 或 Codex 的命令行，至少一个 | `where.exe claude`、`where.exe codex` | 照各自的官方说明装好命令行 |
 
 刚用 winget 装的程序，你当前的终端可能还找不到，因为 PATH 没刷新。这时可以用完整路径调用，Node 一般在 `C:\Program Files\nodejs\node.exe`；也可以请使用者重开你这个会话，再接着做。
 
@@ -44,15 +46,20 @@ Git Bash 里目标写 `~/projects/AutoSkills`。`-c core.autocrlf=input` 让检�
 node scripts/install.mjs
 ```
 
-它按顺序做下面这些，通常几分钟：
+**这条命令要跑几分钟，比你的命令工具默认等的时间长。** 它要下载约 38 MB 的便携 Node、跑 `npm install`、构建，再预演、部署和检查；网慢或杀毒软件在扫文件时会超过 10 分钟。
+
+- Claude Code：Bash 工具默认 2 分钟就终止命令，最长 10 分钟。把超时设到最长，或者放到后台跑、等它结束再读输出。不要同时起第二个安装。
+- Codex：把这条命令的等待时间放到允许的最长，或者放到后台跑。
+- 命令被中途终止了，就原样再跑一次：下载并校验过的便携 Node 不会再下，已经部署到位的文件不会重写；构建那一步（`npm install`）每次都重跑，所以再跑一遍仍要几分钟。再跑时如果部署那一步报错，把 `install stopped:` 那一行告诉使用者，不要自己删文件。
+
+它按顺序做下面 6 步，每步开头打印一行 `--- install n/6: … ---`，出错时看停在第几步：
 
 1. 检查前提。
-2. 下载便携 Node 24.22.2，约 30 MB，按仓库里写死的 SHA-256 校验通过后才解压。
+2. 下载便携 Node 24.22.2，约 38 MB，按仓库里写死的 SHA-256 校验通过后才解压。已经有了就跳过。连不上或连接中断时它自己再试，一共最多试 3 次。
 3. 写本地配置 `_private/kit-local.json`，这个文件不进 git。
 4. 构建并注册 project-manager。这一步要跑 `npm install`，需要联网。
-5. 预演部署。
-6. 部署。
-7. 健康检查。
+5. 部署：先预演，计划里没有冲突再正式部署。
+6. 健康检查。
 
 几点注意：
 
@@ -66,7 +73,7 @@ node scripts/install.mjs
 - **0**：装好了，接着做第 5 步。
 - **2**：缺前提。输出里 `[missing]` 开头的行写了缺什么、怎么装。征得同意装上以后，重跑第 3 步。
 - **1**：某一步失败，看最后 `install stopped:` 那一行。如果是部署那一步失败，deploy-kit 已经自动回滚。常见的几种：
-  - **下载便携 Node 失败**：多半是网络或代理（安装器不读 `HTTPS_PROXY`）。可以换个网络重跑；或者请使用者用浏览器下载 `https://nodejs.org/dist/v24.22.2/node-v24.22.2-win-x64.zip`，再跑 `node scripts/install.mjs --node-zip <下载的文件>`，照样会校验哈希。
+  - **下载便携 Node 失败**（`install stopped:` 后面是 `cannot download` 或 `download failed`）：先原样重跑第 3 步的命令，不改参数。连接中断这类偶发错误，重跑一般就成。重跑还是同样失败，多半是网络或代理在挡（安装器不读 `HTTPS_PROXY`），这时你自己下载：`curl.exe -L -o <临时目录里的文件> https://nodejs.org/dist/v24.22.2/node-v24.22.2-win-x64.zip`，再跑 `node scripts/install.mjs --node-zip <那个文件>`，照样会校验哈希。你自己也下载不了，才请使用者用浏览器下载同一个地址，把文件放到你读得到的位置。
   - **SHA-256 对不上**：下载不完整，或者文件被改过。重新下载。**不要绕过校验，不要改脚本里的哈希。**
   - **`npm install` 或构建失败**：多半是网络或代理，看上面 npm 的报错。
   - **预演报冲突（conflict）**：用户目录里有套件不认识的同名文件。按输出里列的处理，或者交给使用者决定。

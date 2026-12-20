@@ -85,8 +85,13 @@
 // reading the bodies would block everyday doc and commit-message commands). The repo's pushurl = no_push
 // is what stops that push. Each command is
 // checked after stripping VAR=value prefixes, reserved words (then, do ...) and wrappers (env, command,
-// builtin, exec, nohup, time, sudo, nice, timeout, xargs) and after unwrapping bash/sh -c, powershell/pwsh -Command, cmd /c and
-// Start-Process. The PowerShell & call operator separates like any & does, so "& git push" is git push.
+// builtin, exec, nohup, winpty, time, sudo, nice, timeout, xargs) and after unwrapping bash/sh -c, eval (its
+// words joined and read once more as Bash), powershell/pwsh -Command, cmd /c (also written //c, as Git Bash
+// needs it) and Start-Process. The PowerShell & call operator separates like any & does, so "& git push" is
+// git push. In PowerShell text a no-break space, U+0085 and the Unicode space, line and paragraph separators end
+// a word as a space does (PS_SPACE, as Windows PowerShell 5.1 splits them; PowerShell 7 was not measured); in
+// Bash text they are part of the word. What follows such a blank is read as PowerShell reads it: a # there
+// starts a comment, -X GET is a read.
 //
 // Rule 1, push and publish:
 //   - git push in every spelling: -C, -c, --git-dir, --work-tree, git.exe or a full path to git, the
@@ -128,7 +133,14 @@
 //   - indirect execution: a push written into a script file and then run (bash push.sh, ./push.ps1,
 //     pwsh -File), Invoke-Expression, encoded commands (-EncodedCommand);
 //   - commands built at run time: variables ($g push, & $git push), substitutions that produce the
-//     subcommand (git $(echo push)), git and gh aliases defined outside the command.
+//     subcommand (git $(echo push)), eval of text that exists only at run time (eval "$cmd",
+//     eval "$(make-cmd)"; eval of text that is written out is read), git and gh aliases defined outside
+//     the command.
+//   - programs that start another program and have no entry in WRAPPERS or among the unwrapped shells:
+//     stdbuf, setsid, script -c, busybox sh -c, cmd /c call and the like. The command behind them is not read.
+//   - typographic quotes in PowerShell text: Windows PowerShell 5.1 reads U+2018, U+2019, U+201A and U+201C,
+//     U+201D, U+201E as quote characters, so git followed by push in such quotes is a push there; the guard
+//     reads them as ordinary characters.
 //   - $( ) and backtick substitutions inside an unquoted bash here-doc, and $( ) inside a PowerShell
 //     @"..."@ here-string body (see Parsing above); pushurl = no_push is the backstop.
 //   - writes into a read-only folder through a shell command (Bash, PowerShell, a patch fed to apply_patch
@@ -177,6 +189,12 @@ export function parseScript(src, dialect, depth = 0) {
   return scan(String(src), 0, dialect, depth, null).segs;
 }
 
+// What ends a word in PowerShell besides the ASCII blanks: the no-break space, U+0085 and the Unicode space, line
+// and paragraph separators, as the tokenizer of Windows PowerShell 5.1 splits them (one statement, two words).
+// Bash keeps them inside the word, and cmd text is read as it was (not measured), so this is for the PowerShell
+// reading only. Written as escapes: they cannot be seen.
+const PS_SPACE = /[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+
 // Reads from start until the closer (')' or '`') or the end; returns the commands and the index after
 // the closer. Substitutions and groups recurse, so their commands are checked like any other.
 function scan(src, start, dialect, depth, closer) {
@@ -210,7 +228,7 @@ function scan(src, start, dialect, depth, closer) {
       if (c === '\n' && heredocs.length) { i = skipHeredocs(src, i, heredocs); heredocs.length = 0; }
       continue;
     }
-    if (c === ' ' || c === '\t' || c === '\f' || c === '\v') { endWord(); i++; continue; }
+    if (c === ' ' || c === '\t' || c === '\f' || c === '\v' || (ps && c > '\x7f' && PS_SPACE.test(c))) { endWord(); i++; continue; }
     if (c === '#' && word === null && !cmd) {
       while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i++;
       continue;
@@ -432,6 +450,7 @@ const WRAPPERS = {
   builtin: {},
   exec: { value: ['-a'] },
   nohup: {},
+  winpty: {},
   time: {},
   sudo: { value: ['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U'] },
   nice: { value: ['-n', '--adjustment'] },
@@ -499,6 +518,7 @@ export function checkWords(words, depth, acc) {
   else if (name === 'npm') checkNpm(args, acc.hits);
   else if (CD_COMMANDS.has(name)) recordCd(args, acc);
   else if (BASH_SHELLS.has(name)) unwrapBash(args, depth, acc);
+  else if (name === 'eval') unwrapEval(args, depth, acc);
   else if (PS_SHELLS.has(name)) unwrapPowerShell(name, args, depth, acc);
   else if (name === 'cmd') unwrapCmd(args, depth, acc);
   else if (START_PROCESS.has(name)) unwrapStartProcess(args, depth, acc);
@@ -641,6 +661,14 @@ function unwrapBash(args, depth, acc) {
   }
 }
 
+// eval <words...>: bash joins the words with a space and reads the result as a command line once more, so the
+// same is done here. Text that exists only at run time (eval "$cmd", eval "$(make-cmd)") is a known gap: what
+// is read then is the placeholder. Text that cannot be read is an error, as with bash -c.
+function unwrapEval(args, depth, acc) {
+  const words = args[0] === '--' ? args.slice(1) : args;
+  if (words.length) checkScript(words.join(' '), 'bash', depth, acc);
+}
+
 const isParam = (a, full, min = 1) => {
   const p = a.slice(1).toLowerCase();
   return (a[0] === '-' || a[0] === '/') && p.length >= min && full.startsWith(p);
@@ -666,12 +694,13 @@ function unwrapPowerShell(name, args, depth, acc) {
   }
 }
 
-// cmd /c <text...> or /k <text...>.
+// cmd /c <text...> or /k <text...>. In Git Bash the switch is written //c: MSYS would turn a lone /c into a path.
 function unwrapCmd(args, depth, acc) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (/^\/[ck]/i.test(a)) {
-      checkScript([a.slice(2), ...args.slice(i + 1)].join(' ').trim(), 'cmd', depth, acc);
+    const sw = /^\/\/?[ck]/i.exec(a);
+    if (sw) {
+      checkScript([a.slice(sw[0].length), ...args.slice(i + 1)].join(' ').trim(), 'cmd', depth, acc);
       return;
     }
     if (!a.startsWith('/')) return;
@@ -1170,6 +1199,16 @@ export const SELFTEST = [
   ['apply_patch', { command: `*** Begin Patch\n*** Update File: ${path.join(ST_READONLY, 'a.txt')}\n@@\n-a\n+b\n*** End Patch` }, 'deny', 'codex'],
   ['Edit', { command: `*** Begin Patch\n*** Add File: ${path.join(ST_READONLY, 'b.txt')}\n+b\n*** End Patch` }, 'deny', 'codex'],
   ['Write', { command: `*** Begin Patch\n*** Add File: ${path.join(ST_ROOT, 'writable', 'b.txt')}\n+b\n*** End Patch` }, 'allow', 'codex'],
+  // Wrapped spellings: the //c switch of Git Bash, eval of written text, winpty, a no-break space in PowerShell;
+  // and the same wrappers around something else. In bash a no-break space is part of the word.
+  ['Bash', 'cmd //c "git push origin main"', 'ask', 'claude', { permission_mode: 'default' }],
+  ['Bash', 'eval "git push origin main"', 'deny', 'claude'],
+  ['Bash', 'winpty git push', 'deny', 'codex'],
+  ['PowerShell', 'git\u00a0push origin main', 'ask', 'claude', { permission_mode: 'default' }],
+  ['Bash', 'cmd //c "git status"', 'allow', 'claude'],
+  ['Bash', 'eval "$(ssh-agent -s)"', 'allow', 'claude'],
+  ['Bash', 'winpty python', 'allow', 'claude'],
+  ['Bash', 'git\u00a0push', 'allow', 'claude'],
   // Codex as C0 saw it: shell calls are tool_name Bash with the raw string, often PowerShell.
   ['Bash', "Get-Content -LiteralPath 'notes.md'; git -C ../demo push", 'deny', 'codex'],
   ['Bash', 'git -C ../demo status --porcelain', 'allow', 'codex'],

@@ -8,8 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { decideSession, hintText, kitCommandOf, sessionIdOf, SELFTEST, KIT_SELFTEST } from '../../hooks/session-start.mjs';
+import { decideSession, hintText, kitCommandOf, sessionIdOf, SELFTEST, KIT_SELFTEST, KIT_WINDOWS_SELFTEST } from '../../hooks/session-start.mjs';
 import { COMMANDS } from '../../scripts/autoskills.mjs';
+import { slash } from '../../scripts/lib/kit-targets.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOOK = path.join(REPO, 'hooks', 'session-start.mjs');
@@ -188,7 +189,7 @@ describe('heartbeat, config and options', () => {
     const cwd = tempDir();
     const r = spawnSync(process.execPath, [HOOK, '--selftest', '--config', rt.config], { cwd, encoding: 'utf8', input: '' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, new RegExp(`^session-start selftest: ok \\(${SELFTEST.length + KIT_SELFTEST.length} samples\\)\\r?\\n$`));
+    assert.match(r.stdout, new RegExp(`^session-start selftest: ok \\(${SELFTEST.length + KIT_SELFTEST.length + KIT_WINDOWS_SELFTEST.length} samples\\)\\r?\\n$`));
     assert.ok(KIT_SELFTEST.some(([, there, line]) => there && line) && KIT_SELFTEST.some(([, , line]) => line === null), 'samples with and without the kit line');
     assert.deepEqual(listFiles(rt.root), before);
     assert.deepEqual(listFiles(cwd), []);
@@ -316,6 +317,52 @@ describe('the kit command line', () => {
     assert.equal(withKit.length, 6);
     assert.deepEqual(withKit.slice(0, 5), hintText('id', 'startup').split('\n'));
     assert.equal(decideSession({ session_id: 'id', source: 'clear' }, 'node "/opt/kit/scripts/autoskills.mjs"').context, undefined);
+  });
+
+  test('kitCommandOf: a path with a backslash or a device path gets no line; the form deploy writes still does', () => {
+    // bash reads \\ inside double quotes as \, so these could not be printed as they are checked.
+    for (const bad of ['\\\\server\\share\\kit', 'C:\\dir', 'C:\\dir\\', '\\\\?\\C:\\dir', '\\\\.\\C:\\dir', '//?/C:/dir', '//./C:/dir', '/opt/kit\\x']) {
+      assert.equal(kitCommandOf({ kit_repo: bad }, () => true), null, bad);
+    }
+    // deploy-kit writes slash(<repo>) into hook-config.json: forward slashes, a network share as //server/share.
+    assert.equal(kitCommandOf({ kit_repo: slash(REPO) }), `node "${slash(REPO)}/scripts/autoskills.mjs"`);
+    assert.doesNotMatch(slash(REPO), /\\/);
+    const asked = [];
+    assert.equal(kitCommandOf({ kit_repo: '//server/share/kit' }, (file) => { asked.push(file); return true; }), 'node "//server/share/kit/scripts/autoskills.mjs"');
+    // The file that is checked is the file the line names (path.join keeps one leading slash on POSIX).
+    assert.equal(asked[0].split(path.sep).join('/').replace(/^\/+/, '//'), '//server/share/kit/scripts/autoskills.mjs');
+  });
+
+  test('kitCommandOf on Windows: no line for a path without a drive letter; a share and the form deploy writes still get one', () => {
+    // The check reads /opt/kit on the drive of the session's folder, Git Bash below its own install folder: the line
+    // would name another folder than the one that was checked.
+    for (const [repo, expected] of KIT_WINDOWS_SELFTEST) assert.equal(kitCommandOf({ kit_repo: repo }, () => true, 'win32'), expected, repo);
+    assert.ok(KIT_WINDOWS_SELFTEST.some(([, line]) => line) && KIT_WINDOWS_SELFTEST.some(([, line]) => line === null));
+    assert.equal(kitCommandOf({ kit_repo: '/opt/kit' }, () => true, 'win32'), null);
+    assert.equal(kitCommandOf({ kit_repo: '/opt/kit' }, () => true, 'linux'), 'node "/opt/kit/scripts/autoskills.mjs"');
+    assert.equal(kitCommandOf({ kit_repo: '/opt/kit' }, () => true), 'node "/opt/kit/scripts/autoskills.mjs"', 'no platform given: no rule of one platform');
+    // What deploy writes for this repository, on the platform the tests run on, with the real file check.
+    assert.equal(kitCommandOf({ kit_repo: slash(REPO) }, undefined, process.platform), `node "${slash(REPO)}/scripts/autoskills.mjs"`);
+    if (process.platform === 'win32') assert.match(slash(REPO), /^[A-Za-z]:\//, 'a drive letter and forward slashes');
+  });
+
+  test('the hook passes its own platform on: on Windows a kit written without its drive letter gets no line', () => {
+    const k = kitConfig();
+    const driveless = k.kit.replace(/^[A-Za-z]:/, '');
+    fs.writeFileSync(k.config, JSON.stringify({ runtime: k.runtime, kit_repo: driveless }));
+    // Run on the kit's own drive: there the hook's file check finds the folder under this name too.
+    const run = spawnSync(process.execPath, [HOOK, '--config', k.config], { cwd: k.kit, input: JSON.stringify(claudeInput('startup')) });
+    assert.equal(run.status, 0, run.stderr.toString('utf8'));
+    const context = contextOf(run.stdout);
+    if (process.platform === 'win32') {
+      assert.notEqual(driveless, k.kit);
+      assert.equal(context, hintText('synthetic-session-startup', 'startup'), 'the hints without the kit line');
+      // The file check alone would let it through: what stops the line is the platform that main passes on.
+      const onKitDrive = (file) => fs.existsSync(path.join(path.parse(path.resolve(k.kit)).root, file));
+      assert.equal(kitCommandOf({ kit_repo: driveless }, onKitDrive), `node "${driveless}/scripts/autoskills.mjs"`);
+    } else {
+      assert.match(context.split('\n').at(-1), KIT_LINE);
+    }
   });
 });
 

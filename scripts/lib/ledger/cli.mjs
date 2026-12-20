@@ -25,7 +25,8 @@ Views:
     --ids <a,b,c>             these tasks
     --open                    every task that is not done, cancelled or superseded (the default)
     --awaiting-pass           a task awaiting acceptance satisfies its dependents unless it is a stage gate
-                              (for a project whose contract says so)
+                              (for a project whose contract says so; this view cannot tell how far the
+                              contract lets that go, so check the ready line against it)
   range <first>..<last>   every task between the two in ledger order, both included: <id> <status> gate=<yes|no>
   brief            counts by status, the tasks in progress, blocked, waiting and awaiting acceptance (5 each at
                    most), the next ready task and the time estimate

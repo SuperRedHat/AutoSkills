@@ -14,7 +14,7 @@ description: 只读查看"进度""状态""看板""还剩多少""status"，列出
 ## 1. 读
 - 单项只用 `get_task_by_id`。全局查询按需估时。Codex 可同轮取简报和估时样本，检查返回后按计数补查。复用同一快照。
 - 简报用 `get_project_context(max_recent_events=1, include_full_in_progress=false)`。按相邻技能示例的 `brief` 提取计数、待验收清单、下一任务和受阻原因，用最近事件核对焦点。in_progress_tasks 为空时仍按 by_status 判断是否需用 `get_all_tasks(status="in_progress")` 补查。
-- Claude：SessionStart 提示里有“套件命令”时，简报用 `<套件命令> ledger <主检出> brief`（契约写“待验收不挡下游：是”时加 `--awaiting-pass`），计数、在做、受阻、待验收、下一项和估时一次给出；焦点另用 `get_current_focus` 核对。提示里没有套件命令时照原来的读工具做。
+- Claude：SessionStart 提示里有“套件命令”时，简报用 `<套件命令> ledger <主检出> brief`（契约写“待验收不挡下游：是”时加 `--awaiting-pass`，适用范围按契约另核对），计数、在做、受阻、待验收、下一项和估时一次给出；焦点另用 `get_current_focus` 核对。提示里没有套件命令时照原来的读工具做。
 - Codex 先在工具内筛出显示字段、阻塞原因和验收清单。查依赖按 id 追踪；需要全局诊断时用任务索引。估时用 `get_logs(kind="task_transition", n=50)`，只返回配对后的样本数和中位数。示例见相邻技能 `../project-next/codex-read.md`。不能预处理时用相同的读工具逐项核对。
 
 ## 2. 判断

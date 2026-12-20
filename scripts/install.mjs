@@ -7,7 +7,8 @@
 //      exists or <runtime>/node-v24.22.2-win-x64/node.exe is there; otherwise the zip is downloaded from
 //      nodejs.org (or taken from --node-zip), its SHA-256 checked against the hash pinned below (the same as
 //      scripts/bootstrap.ps1) before anything is extracted, and unpacked with Windows' own tar.exe
-//      (Expand-Archive when tar fails). A mismatch deletes the download and stops with exit 1.
+//      (Expand-Archive when tar fails). A mismatch deletes the download and stops with exit 1. A network
+//      error or an HTTP 5xx answer is tried again (3 tries in all, 3 s and 8 s apart); the hash check is the same.
 //   3. node scripts/deploy-kit.mjs --init-local: the local config and the two canaries under _private/. A
 //      new config points restore_tool at scripts/restore.mjs.
 //   4. scripts/bootstrap.ps1 (Windows PowerShell, -ExecutionPolicy Bypass for that process only): build and
@@ -43,6 +44,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { KIT_REPO, DEFAULT_LOCAL_CONFIG } from './lib/kit-targets.mjs';
 import { listProcesses, isAgentProcess } from './deploy-kit.mjs';
 
@@ -166,23 +168,65 @@ export function runtimeFor({ runtime, localConfig }, config = readConfig(localCo
 }
 
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
-const MANUAL_DOWNLOAD = `download ${PORTABLE_NODE.url} by hand (a browser works behind a proxy) and run this again with --node-zip <the file>`;
+/** The pauses before the second and the third try; the number of tries is one more than the length. */
+export const DOWNLOAD_RETRY_WAITS_MS = Object.freeze([3000, 8000]);
+const MANUAL_DOWNLOAD = `run this same command again first (a dropped connection usually works the second time); if it fails again, download ${PORTABLE_NODE.url} yourself (curl.exe -L -o <file> <url>, or a browser) and run this again with --node-zip <the file>; the SHA-256 check still applies`;
 
-async function download(url, dest) {
-  let res;
-  let body;
-  try {
-    res = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-    if (res.ok) body = Buffer.from(await res.arrayBuffer());
-  } catch (e) {
-    // Network errors, DNS, proxies (fetch does not read HTTPS_PROXY) and the timeout end here.
-    throw new StepError(`cannot download ${url} (${e.cause?.code || e.cause?.message || e.name}: ${e.message}); ${MANUAL_DOWNLOAD}`);
-  }
-  if (!res.ok) throw new StepError(`download failed: ${url} answered ${res.status} ${res.statusText}; ${MANUAL_DOWNLOAD}`);
+/**
+ * Fetch url into dest. A network error (a dropped connection, and also a name that does not resolve, a refused
+ * connection or a TLS failure: this function does not tell them apart) and an HTTP 5xx answer are tried again after a
+ * pause; a 4xx answer and a try that used up the whole time limit are not. The file is
+ * written only after the whole body has arrived, so a failed try leaves nothing behind. The caller checks the
+ * hash: a retry cannot get around it.
+ * @param {string} url
+ * @param {string} dest
+ * @param {{fetchImpl?: typeof fetch, timeoutMs?: number, waitsMs?: readonly number[],
+ *   sleep?: (ms: number) => Promise<unknown>, log?: (line: string) => void}} [o] replaced by the tests
+ * @throws {StepError} every try failed, or the failure is not worth another try
+ */
+export async function downloadWithRetry(url, dest, {
+  fetchImpl = fetch, timeoutMs = DOWNLOAD_TIMEOUT_MS, waitsMs = DOWNLOAD_RETRY_WAITS_MS,
+  sleep = delay, log = (line) => console.error(line),
+} = {}) {
   const part = `${dest}.part`;
-  fs.writeFileSync(part, body);
-  fs.renameSync(part, dest);
+  const tries = waitsMs.length + 1;
+  for (let n = 1; ; n++) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    let body = null;
+    let failed = null;
+    try {
+      const res = await fetchImpl(url, { signal });
+      if (res.ok) {
+        body = Buffer.from(await res.arrayBuffer());
+      } else {
+        await res.body?.cancel().catch(() => {});
+        const why = `answered ${res.status} ${res.statusText}`;
+        failed = { why, said: `download failed: ${url} ${why}`, again: res.status >= 500 };
+      }
+    } catch (e) {
+      // Network errors, DNS, proxies (fetch does not read HTTPS_PROXY) and the time limit end here.
+      const why = `${e.cause?.code || e.cause?.message || e.name}: ${e.message}`;
+      failed = { why, said: `cannot download ${url} (${why})`, again: !signal.aborted };
+    }
+    if (!failed) {
+      fs.rmSync(part, { force: true });
+      try {
+        fs.writeFileSync(part, body);
+        renameWithRetry(part, dest);
+      } finally {
+        fs.rmSync(part, { force: true });
+      }
+      return;
+    }
+    if (!failed.again || n >= tries) {
+      throw new StepError(`${failed.said}${n > 1 ? `, ${n} tries` : ''}; ${MANUAL_DOWNLOAD}`);
+    }
+    log(`install: download try ${n}/${tries} failed (${failed.why}); trying again in ${waitsMs[n - 1] / 1000} s`);
+    await sleep(waitsMs[n - 1]);
+  }
 }
+
+const download = (url, dest) => downloadWithRetry(url, dest);
 
 /** renameSync that waits out a short lock (a virus scanner reading the fresh files: EPERM, EBUSY, EACCES). */
 export function renameWithRetry(from, to, { tries = 10, waitMs = 500, rename = fs.renameSync } = {}) {

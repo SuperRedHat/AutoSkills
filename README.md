@@ -30,7 +30,7 @@ node scripts/install.mjs --dry-run
 |---|---|---|
 | 规划、执行、恢复和验收 | 支持，例 `/project-next` | 支持，例 `$project-next` |
 | 驱动在新会话中逐个执行任务 | 支持“起长跑” | 用当前会话的 `/goal` 持续执行，未提供长跑驱动 |
-| 代理推送和发布 | 交互会话须本人逐次点同意 | Windows 交互会话可逐次确认推送当前 GitHub 分支，直接推送命令和发布仍拦截 |
+| 代理推送和发布 | 交互会话须本人逐次点同意 | 直接推送和发布由守卫拒绝，无法弹出这类确认窗；未发布的新版另增 Windows 交互会话的逐次确认推送，见[怎么推送和发布](#怎么推送和发布) |
 
 默认按顺序执行。需要多个独立窗口时可按[手动并行指南](docs/manual-parallel.md)划分范围。
 
@@ -156,7 +156,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 | `node scripts/autoskills.mjs ledger <主检出> brief` | 只读查进度、下一项和估时。也可用 `index` 选任务，或用 `range <首>..<尾>` 核对区间 | [查账与验证](docs/run.md#查账与验证) |
 | `node scripts/autoskills.mjs verify <主检出> --task <id>` | 依次运行任务的验证命令，首个失败后停止，打印命令、退出码和日志位置。用 `--checkout <目录>` 指定实际工作树 | 同上 |
 
-**查账。** `index` 默认 `--open`，可改用 `--range <首>..<尾>` 或 `--ids <a,b>`。`index` 和 `brief` 仅在项目允许待验收任务放行下游时加 `--awaiting-pass`，阶段关卡始终阻挡。三个视图都支持 `--json`。退出码 0 表示成功，1 表示账本、任务或区间读取失败，2 表示用法错误。
+**查账。** `index` 默认 `--open`，可改用 `--range <首>..<尾>` 或 `--ids <a,b>`。`index` 和 `brief` 仅在项目允许待验收任务放行下游时加 `--awaiting-pass`，阶段关卡始终阻挡。这个选项不区分契约允许的范围，就绪行要按契约再核对。三个视图都支持 `--json`。退出码 0 表示成功，1 表示账本、任务或区间读取失败，2 表示用法错误。
 
 **验证。** 临时检查用 `--name <简名> --cmd "命令"` 代替 `--task <id>`，可重复传入 `--cmd`。可指定 `--shell powershell` 或 `--shell bash`、单条超时 `--timeout-min <分钟>` 和本次名称 `--label <新名称>`。复核时去掉 `--label`，加 `--check`，只核对最新证据。退出码 0 表示全部通过或证据仍有效，1 表示验证失败、无可用命令、账本不可读或证据缺失、过期，2 表示用法错误，3 表示守卫或部署检查拦下了整批命令。两条命令都支持 `--help`。
 
@@ -239,11 +239,11 @@ node scripts/check-kit.mjs
 
 ## 怎么推送和发布
 
-**Codex 推送 GitHub 分支（Windows）**。部署本版并重开交互会话后，明确说“把当前分支推到 GitHub”。也可以在交代任务时说“验收通过后把当前分支推到 GitHub”。只有提出了推送要求才会发起。请核对 Windows 确认窗里的本地仓库、GitHub URL、分支和完整提交号。每次点“是”只允许推送该提交到同名分支一次。点“否”、无窗、超时两分钟或确认期间目标变化都会停止。
+**Codex 推送 GitHub 分支（Windows，未发布）**。v3.2.0 没有这个入口，见[版本记录](CHANGELOG.md)的“未发布”一节。从 main 部署并重开交互会话后，明确说“把当前分支推到 GitHub”。也可以在交代任务时说“验收通过后把当前分支推到 GitHub”。只有提出了推送要求才会发起。请核对 Windows 确认窗里的本地仓库、GitHub URL、分支和完整提交号。窗口还列出所用 Git 程序的位置；Git 会走代理时多一行代理地址（不显示账号和密码）。每次点“是”只允许推送该提交到同名分支一次。点“否”、无窗、超时两分钟或确认期间目标或代理有变化都会停止。
 
-要求 `origin` 是唯一的 `https://github.com/组织名或用户名/仓库名.git` 地址（可省略 `.git`），且已由本人登录。入口只支持普通 ASCII 分支名，不接受 SSH 地址、地址改写、标签、强推、发布或无人值守。推送后会读回远端提交号。若无法核实，先检查远端，不能自动重试。
+要求 `origin` 是唯一的 `https://github.com/组织名或用户名/仓库名.git` 地址（可省略 `.git`），且已由本人登录。入口只支持普通 ASCII 分支名，不接受 SSH 地址、地址改写、标签、强推、发布或无人值守。Git 对该地址关闭了证书校验（`http.sslVerify`）或用 `http.curloptResolve` 指定了解析时停止；代理设置（`http.proxy`、`HTTPS_PROXY`、`ALL_PROXY`）认不出来时也停止。推送本身最多等十分钟，其余 Git 调用仍是两分钟；超过十分钟入口不再等待，报告远端结果未核实，后台的 Git 可能仍在发送，请稍后核对远端再决定是否重新请求。推送后会读回远端提交号。若无法核实，先检查远端，不能自动重试。
 
-[确认入口](skills/project-next/github-push.mjs)随技能部署。它使用独立的 Windows 窗口。[Codex 原生钩子](https://learn.chatgpt.com/docs/hooks#pretooluse)目前不支持 `permissionDecision: "ask"`，直接推送命令仍由原有规则和守卫拦截。此功能需要可信的本地桌面、Git 安装、仓库配置与钩子，无法防御恶意本地进程或桌面自动点击。无人值守标记只覆盖已标记的会话，交互窗口仍须本人操作。
+[确认入口](skills/project-next/github-push.mjs)随技能部署。它使用独立的 Windows 窗口。[Codex 原生钩子](https://learn.chatgpt.com/docs/hooks#pretooluse)目前不支持 `permissionDecision: "ask"`，直接推送命令仍由原有规则和守卫拦截。此功能需要可信的本地桌面、Git 安装、仓库配置与钩子，无法防御恶意本地进程或桌面自动点击。入口按 Windows 加载系统库的位置找系统工具，不读 `SystemRoot`；调用 Git 和 PowerShell 前去掉 `GIT_`、`OPENSSL_`、`DOTNET_` 开头的变量，以及已知能往 Git 的 TLS 库、PowerShell 或凭据助手里加载代码、换证书来源、导出密钥或留下跟踪记录的变量（名单在入口文件开头，不保证穷尽）。凭据助手要靠这些变量才能启动，或公司根证书靠 `SSL_CERT_FILE`、`OPENSSL_CONF` 指定时，推送会失败并报告未核实；证书改用 Git 配置 `http.sslCAInfo` 指定。仍然要信任的有：`PATH` 上找到的 Git（窗口里列出它的位置）；Git 的系统、用户和仓库配置，连同它们指定的凭据助手和证书；`HOME`、`USERPROFILE`、`XDG_CONFIG_HOME` 这类决定 Git 配置位置的变量；钩子和用 shell 写的凭据助手运行时读的变量（如 `BASH_ENV`）；启动 Node 时的选项。窗口里列出了代理时，推送可能经它转发（`http.proxy` 设成空值或 `NO_PROXY` 排除了 GitHub 时 Git 并不用它，窗口照样列出）。同一用户的进程本来就能读出已保存的 GitHub 凭据。无人值守标记只覆盖已标记的会话，交互窗口仍须本人操作。
 
 **Claude Code 推送**：在开着窗口的会话里说一句“把 <分支> 推上去”。代理从 origin 取地址，写完整地址推送；守卫弹出确认窗，你看清推到哪个地址、哪个分支，点同意才推，点拒绝就不推。每次推送点一次。六种权限模式下守卫回的都是询问。开着窗口时只有跳过权限的模式有人看过弹窗；自动模式（auto）里是分类器替人回答提示，钩子的询问会不会每次都送到确认窗还没有人看过，头一次在这个模式下推送时请留意是不是你自己点的（量过什么、哪些没人看过，见 [docs/push-consent-probe.md](docs/push-consent-probe.md)）。长跑驱动起的会话带着无人值守的标记（环境变量 `AUTOSKILLS_UNATTENDED=1`），守卫见到就直接拒绝推送；别的无头会话（`claude -p`）里没有人能点，推不了。
 

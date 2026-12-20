@@ -69,16 +69,43 @@ export function normalizeTask(task) {
   };
 }
 
-/** The ledger of a project: {tasks, logs}, tasks in creation order with the server's defaults. */
+/**
+ * What an entry of tasks must be for the rules to go on: an object, and, where these two fields are there, lists.
+ * A dependencies field of another type must not read as "no dependencies" (the task would look ready), and the
+ * server fails on the same data. A field that is missing keeps its default from normalizeTask.
+ * @throws {LedgerReadError} state_file_corrupt, naming the task
+ */
+function checkTask(task, index) {
+  if (task === null || typeof task !== 'object' || Array.isArray(task)) {
+    throw new LedgerReadError('state_file_corrupt', `tasks.json: entry ${index + 1} of tasks is not an object`);
+  }
+  const label = typeof task.id === 'string' && task.id ? `task ${task.id}` : `entry ${index + 1} of tasks`;
+  if (task.dependencies !== undefined && !Array.isArray(task.dependencies)) {
+    throw new LedgerReadError('state_file_corrupt', `tasks.json: ${label}: dependencies must be a list of task ids`);
+  }
+  if (task.review_checklist !== undefined && task.review_checklist !== null && !Array.isArray(task.review_checklist)) {
+    throw new LedgerReadError('state_file_corrupt', `tasks.json: ${label}: review_checklist must be a list`);
+  }
+}
+
+/**
+ * The ledger of a project: {tasks, logs}, tasks in creation order with the server's defaults.
+ * @throws {LedgerReadError} a state file cannot be read, or its top level or a task has the wrong shape
+ */
 export function readLedger(projectDir) {
   const dir = stateDir(projectDir);
   const data = readJson(path.join(dir, 'tasks.json'));
   if (!data || !Array.isArray(data.tasks)) throw new LedgerReadError('state_file_corrupt', 'tasks.json: the top level must be { tasks: [...] }');
+  data.tasks.forEach(checkTask);
   let logs = [];
   const logsFile = path.join(dir, 'logs.json');
   if (fs.existsSync(logsFile)) {
+    // A file that holds null reads as no logs, as on the server; any other top level is not a log file.
     const l = readJson(logsFile);
-    if (l && Array.isArray(l.logs)) logs = l.logs;
+    if (l) {
+      if (!Array.isArray(l.logs)) throw new LedgerReadError('state_file_corrupt', 'logs.json: the top level must be { logs: [...] }');
+      logs = l.logs;
+    }
   }
   return { tasks: data.tasks.map(normalizeTask), logs };
 }

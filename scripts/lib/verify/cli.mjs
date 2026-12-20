@@ -20,11 +20,17 @@
 //   <project>/.autoskills/runs/<task>/<label>/record.json {task, label, at, checkout, shell, commit, dirty, fingerprint,
 //                                                          fingerprint_end, passed, reason,
 //                                                          commands: [{command, status, exit_code, ms, log}]}
+//   (a command has output_let_go: true when its output was let go before it closed: a process it left behind
+//   still held it, or the shell did not end when it was killed at the timeout; see runOne)
 //   <project>/.autoskills/runs/<task>/verification.log    the index: one block a pass, appended
 // The fingerprint covers, by content, the files git tracks and the untracked files it does not ignore, so --check
 // can say whether a pass still stands for the checkout as it is now: committing the verified changes keeps it,
 // changing a file loses it. Files git ignores (dependencies, build output, local settings, private folders) are
 // neither read nor compared: an ignored folder is where a project keeps what a tool must not open. --check says so.
+// Two more things are not compared. File modes (the executable bit): a checkout on Windows does not have them. And
+// what git lists as one changed or untracked entry without its content, such as a submodule, a folder with a
+// repository of its own, a link or a file name with a line break: the record names those (unseen), and --check
+// never says that such a pass stands.
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -43,18 +49,23 @@ const USAGE = `Usage: node scripts/autoskills.mjs verify <project dir> --task <i
   The commands run like a script the session starts: its permission rules and prompts do not see them one by one.
 Options:
   --task <id>          the task whose verification_commands are read from the project's ledger
-  --name <name>        with --cmd: the name the evidence is kept under (letters, digits, . _ -)
+  --name <name>        with --cmd: the name the evidence is kept under (letters, digits, . _ -; not a Windows
+                       device name such as NUL or COM1, and no dot at the end; the same goes for --label)
   --cmd <command>      a command that is not in the ledger (repeatable), e.g. the default checks of the project contract
   --checkout <dir>     where the commands run (default: the project dir), e.g. a worktree of the project
   --shell <shell>      ${VERIFY_SHELLS.join(' or ')} (default: verify_shell of <project>/.autoskills/run.json, else powershell);
                        bash is Git for Windows' bash.exe, never the WSL launcher. The exit code is the shell's:
                        PowerShell reports 1 for a native command that failed, whatever its own code was
   --label <name>       the name of this pass (default: a time stamp); a label that was used is refused
-  --timeout-min <n>    a command is ended after n minutes (default: 30)
+  --timeout-min <n>    a command is ended after n minutes (default: 30, at most 35791)
   --check              run nothing: say whether the newest pass still stands. It does when it went through, the
                        commands are the same, and the checkout holds the same files with the same content (a commit
                        of the verified changes keeps it). Files git ignores are not compared: after a change to
-                       dependencies, build output or local settings, run the commands again
+                       dependencies, build output or local settings, run the commands again. File modes are not
+                       compared either. When git lists changed, deleted or untracked files, it says how many: the
+                       commit the checkout is on does not hold those changes yet. A pass taken while a
+                       submodule, a nested repository or a link was listed as changed never stands: their
+                       content is not read
   --help               this text
 Evidence: <project>/.autoskills/runs/<task or name>/<label>/<n>.log, record.json next to them, and the index
   <project>/.autoskills/runs/<task or name>/verification.log.
@@ -68,13 +79,21 @@ Exit codes: 0 every command exited 0 (--check: the evidence still stands); 1 a c
 
 const KIT_READ_HINT = '  A command that only reads a kit script (a lint, a diff, a syntax check) is stopped by its text as well: if that is the case, run the commands with the session\'s own tool. A call that really deploys is never the session\'s to run: it waits for the owner.';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// Windows keeps these names for devices, with or without an extension, and does not keep a dot at the end of a name.
+// The caller names the evidence folder, so both are refused, on every platform: the evidence can move between them.
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
+const nameOk = (name) => NAME_RE.test(name) && !WINDOWS_RESERVED.test(name) && !name.endsWith('.');
+const NAME_RULE = 'letters, digits, . _ - (at most 64), not a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, with or without an extension) and no dot at the end';
 const INDEX_NAME = 'verification.log';
 const DEFAULT_TIMEOUT_MIN = 30;
+const MAX_TIMEOUT_MIN = Math.floor((2 ** 31 - 1) / 60000);
 
 class UsageError extends Error {}
 /** The pass cannot start or the evidence cannot be judged: exit 1. */
 class VerifyError extends Error {}
 
+/** How many of the paths a snapshot could not read are kept by name in the record. */
+const UNSEEN_KEPT = 20;
 const exempt = (file) => CLEAN_EXEMPT.some((p) => file === p.slice(0, -1) || file.startsWith(p));
 
 /**
@@ -84,15 +103,21 @@ const exempt = (file) => CLEAN_EXEMPT.some((p) => file === p.slice(0, -1) || fil
  * committed, and differs as soon as a file differs. dirty counts the listed files. The ledger folder and
  * .autoskills/ are left out. All three are null outside a git repository, below its top folder, before the first
  * commit, or when git fails.
+ * unseen (with unseen_count, and only when there is one): the listed paths whose content is not read, because git
+ * lists them as one entry: a submodule, a folder that holds a repository of its own, a link, a file whose name has
+ * a line break. Such a path stands in the fingerprint as a constant, so a change inside it does not show.
  */
 export function snapshotOf(checkout) {
   const none = { commit: null, dirty: null, fingerprint: null };
+  const unseen = [];
   const head = git(['--no-optional-locks', 'rev-parse', '--show-prefix', 'HEAD'], checkout);
   if (!head.ok) return none;
   const [prefix, commit] = head.out.split(/\r?\n/);
   if (prefix !== '' || !commit) return none;
   const tree = git(['--no-optional-locks', 'ls-tree', '-r', '-z', 'HEAD'], checkout);
-  const status = git(['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], checkout);
+  // --ignore-submodules=none: a project may tell git not to list a submodule with changes inside (submodule.<name>.ignore);
+  // such a submodule must still be listed, so that it is named as unseen.
+  const status = git(['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], checkout);
   if (!tree.ok || !status.ok) return none;
   const files = new Map();
   for (const entry of tree.out.split('\0')) {
@@ -115,7 +140,11 @@ export function snapshotOf(checkout) {
     try { st = fs.lstatSync(path.join(checkout, file)); } catch { /* deleted */ }
     if (!st) files.delete(file);
     else if (st.isFile() && !/[\r\n]/.test(file)) present.push(file);
-    else files.set(file, st.isDirectory() ? 'dir' : 'other');
+    else {
+      // One entry of git for something with content of its own: nothing below reads it, so it is named.
+      unseen.push(file);
+      files.set(file, st.isDirectory() ? 'dir' : 'other');
+    }
   }
   if (present.length) {
     const r = spawnSync('git', ['-c', 'core.quotepath=off', 'hash-object', '--stdin-paths'], {
@@ -127,12 +156,23 @@ export function snapshotOf(checkout) {
   }
   const hash = crypto.createHash('sha256');
   for (const file of [...files.keys()].sort()) hash.update(`${file}\0${files.get(file)}\n`);
-  return { commit, dirty: touched.size, fingerprint: hash.digest('hex') };
+  return {
+    commit, dirty: touched.size, fingerprint: hash.digest('hex'),
+    ...(unseen.length ? { unseen: unseen.sort().slice(0, UNSEEN_KEPT), unseen_count: unseen.length } : {}),
+  };
 }
 
 const flagRe = (names) => new RegExp(`(?<![A-Za-z0-9-])--(?:${names})(?![A-Za-z0-9-])`);
 const KIT_DEPLOY_FLAGS = flagRe('apply|rollback|neutral');
 const KIT_INSTALL_READS = flagRe('dry-run|help');
+// Where one command ends and the next begins. The first is the separators of both shells; the second adds what
+// groups commands: braces, parentheses (so $( ) too) and the backtick. A part is read both ways, so a --dry-run in
+// one group does not count for a call in another group, and nothing the first reading stops gets through.
+const PART_BREAKS = /[;&|\r\n]+/;
+const GROUP_BREAKS = /[;&|\r\n{}()`]+/;
+// What makes a call of bootstrap a read: --dry-run, --help, -DryRun, -Help. A PowerShell switch can carry a value
+// (-DryRun:$false): it is a read only without one, or with $true or 1.
+const BOOTSTRAP_READS = /(?<![A-Za-z0-9-])(?:--dry-run|--help|-DryRun|-Help)(?![A-Za-z0-9-]|:(?!(?:\$true|1)(?![\w.$])))/i;
 const KIT_INSTALL = /(?<![A-Za-z0-9._-])install\.mjs(?![A-Za-z0-9._-])/i;
 const KIT_FILES = ['scripts/deploy-kit.mjs', 'scripts/install.mjs', 'hooks/guard.mjs'];
 const isKitCheckout = (dir) => KIT_FILES.every((f) => fs.existsSync(path.join(dir, ...f.split('/'))));
@@ -141,7 +181,7 @@ const scriptRe = (name) => new RegExp(`(?<![A-Za-z0-9._-])${name}(?![A-Za-z0-9._
 // what makes a call of it a write]. bootstrap registers the ledger server for the user, restore.mjs writes a backup
 // back over the user's files, set-pushurl.mjs rewrites the remotes of the repositories under a folder.
 const KIT_WRITERS = [
-  ['bootstrap without --dry-run', scriptRe('bootstrap\\.(?:sh|ps1)'), (part) => !/(?<![A-Za-z0-9-])(?:--dry-run|--help|-DryRun|-Help)(?![A-Za-z0-9-])/i.test(part)],
+  ['bootstrap without --dry-run', scriptRe('bootstrap\\.(?:sh|ps1)'), (part) => !BOOTSTRAP_READS.test(part)],
   ['restore.mjs --apply', scriptRe('restore\\.mjs'), (part) => flagRe('apply').test(part)],
   ['set-pushurl.mjs --apply or --revert', scriptRe('set-pushurl\\.mjs'), (part) => flagRe('apply').test(part) || (flagRe('revert').test(part) && !flagRe('dry-run').test(part))],
 ];
@@ -150,8 +190,10 @@ const KIT_WRITERS = [
  * Why a command is the kit's own deploy, or null. The guard has no rule for it, so it is read here, from the text
  * of the command and broadly on purpose: any command that names deploy-kit together with --apply, --rollback or
  * --neutral, quoted or inside another shell or not; and, when the commands run in a checkout of the kit, a part of
- * the command (between ; & | and line ends) that names install.mjs without --dry-run or --help, or one of
- * KIT_WRITERS in a call that writes.
+ * the command that names install.mjs without --dry-run or --help, or one of KIT_WRITERS in a call that writes. A
+ * part is what stands between ; & | and line ends, and also what stands between those, braces, parentheses and
+ * backticks: `if (x) { install --dry-run } else { install }` holds a call without --dry-run. Reading both ways
+ * stops a read whose --dry-run comes after a group (install.mjs --root $(pwd) --dry-run); the session runs that one.
  * It keeps a mistake from running, not intent, and errs towards stopping: the text is read as it stands, so a name
  * or a flag split by quotes, an escape, a variable or a wildcard is not seen (the guard strips those for a push;
  * nothing does here), nor is a deploy that a script file starts, like a push a script file starts. And a command
@@ -162,7 +204,7 @@ export function kitDeploy(command, checkout) {
     return 'it deploys the kit to the user level (deploy-kit --apply, --rollback or --neutral): the owner runs it in a plain terminal';
   }
   if (!checkout || !isKitCheckout(checkout)) return null;
-  const parts = command.split(/[;&|\r\n]+/);
+  const parts = [...command.split(PART_BREAKS), ...command.split(GROUP_BREAKS)];
   if (parts.some((part) => KIT_INSTALL.test(part) && !KIT_INSTALL_READS.test(part))) {
     return 'it installs the kit to the user level (install.mjs without --dry-run): the owner runs it in a plain terminal';
   }
@@ -217,7 +259,7 @@ function outcome(c, timeoutMin) {
 function commandLines(n, c, timeoutMin) {
   const rows = linesOf(c.command);
   const shown = rows.length > 1 ? `(a command of ${rows.length} lines, written out below)` : c.command;
-  const head = `  ${n} ${outcome(c, timeoutMin)}${c.status === 'not_run' ? '' : ` ${seconds(c.ms)}`}  ${shown}${c.log ? `  -> ${c.log}` : ''}`;
+  const head = `  ${n} ${outcome(c, timeoutMin)}${c.status === 'not_run' ? '' : ` ${seconds(c.ms)}`}  ${shown}${c.log ? `  -> ${c.log}` : ''}${c.output_let_go ? '  (the output was let go before it closed: the log stops early and says why)' : ''}`;
   return rows.length > 1 ? [head, ...rows.map((row) => `    | ${row}`)] : [head];
 }
 
@@ -271,18 +313,20 @@ function plan(args) {
   if (!fs.existsSync(project) || !fs.statSync(project).isDirectory()) throw new VerifyError(`${project} is not a folder`);
   if ((o.task === undefined) === (o.name === undefined)) throw new UsageError('give --task <id>, or --name <name> with --cmd');
   if (o.task !== undefined && o.cmd) throw new UsageError('--cmd goes with --name; the commands of --task come from the ledger');
-  if (o.name !== undefined && !NAME_RE.test(o.name)) throw new UsageError(`--name takes letters, digits, . _ - (at most 64), got ${JSON.stringify(o.name)}`);
+  if (o.name !== undefined && !nameOk(o.name)) throw new UsageError(`--name takes ${NAME_RULE}, got ${JSON.stringify(o.name)}`);
   if (o.name !== undefined && !o.check && !o.cmd) throw new UsageError('--name needs at least one --cmd');
-  if (o.label !== undefined && !NAME_RE.test(o.label)) throw new UsageError(`--label takes letters, digits, . _ - (at most 64), got ${JSON.stringify(o.label)}`);
+  if (o.label !== undefined && !nameOk(o.label)) throw new UsageError(`--label takes ${NAME_RULE}, got ${JSON.stringify(o.label)}`);
   if (o.label !== undefined && o.label.toLowerCase() === INDEX_NAME) throw new UsageError(`--label cannot be ${INDEX_NAME}: the index of the task has that name`);
   if (o.check && o.label !== undefined) throw new UsageError('--check runs nothing, so it takes no --label');
   const key = o.task ?? o.name;
-  // safeName leaves dots alone: an id of dots only would name the runs folder itself, or the one above it.
-  if (/^\.*$/.test(safeName(key))) throw new VerifyError(`the task id ${JSON.stringify(key)} cannot name an evidence folder`);
+  // safeName leaves dots alone: an id of dots only would name the runs folder itself, or the one above it. A name
+  // Windows keeps for a device, or one that ends in a dot or a space, is not a folder that can be opened as written.
+  if (/^\.*$/.test(safeName(key)) || /[.\s]$/.test(key) || WINDOWS_RESERVED.test(safeName(key))) throw new VerifyError(`the task id ${JSON.stringify(key)} cannot name an evidence folder`);
   let timeoutMin = DEFAULT_TIMEOUT_MIN;
   if (o['timeout-min'] !== undefined) {
     timeoutMin = Number(o['timeout-min']);
-    if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) throw new UsageError(`--timeout-min takes a number above 0, got ${JSON.stringify(o['timeout-min'])}`);
+    // Node runs a timer of more than 2^31-1 ms at once: the command would be ended as it starts.
+    if (!Number.isFinite(timeoutMin) || timeoutMin <= 0 || timeoutMin > MAX_TIMEOUT_MIN) throw new UsageError(`--timeout-min takes a number above 0 and at most ${MAX_TIMEOUT_MIN}, got ${JSON.stringify(o['timeout-min'])}`);
   }
   if (o.shell !== undefined && !VERIFY_SHELLS.includes(o.shell)) throw new UsageError(`--shell is ${VERIFY_SHELLS.join(' or ')}, got ${JSON.stringify(o.shell)}`);
   const checkout = path.resolve(o.checkout ?? project);
@@ -310,6 +354,9 @@ function plan(args) {
   };
 }
 
+const UNSEEN_WHAT = 'the checkout holds changed or untracked paths whose content is not read (a submodule, a folder with a repository of its own, a link or a name with a line break)';
+const unseenOf = (snapshot) => (Array.isArray(snapshot.unseen) ? snapshot.unseen.filter((f) => typeof f === 'string') : []);
+
 function check(p, io) {
   const now = snapshotOf(p.checkout);
   // The newest pass in this checkout decides: one that failed after an earlier one went through takes that one's place.
@@ -328,7 +375,16 @@ function check(p, io) {
   if (p.commands && !sameList(rec.commands.map((c) => c.command), p.commands)) return stale('the commands are not the same any more');
   if (!now.fingerprint || !rec.fingerprint) return stale('the checkout cannot be compared (not a git checkout, or git failed)');
   if (now.fingerprint !== rec.fingerprint) return stale(`the files are not the same any more (commit ${now.commit} now, ${now.dirty} changed or untracked)`);
-  io.stdout.write(`stands: ${where} is for the checkout as it is now (files git ignores are not compared); ${rec.commands.length} command(s), index ${path.join(p.taskDir, INDEX_NAME)}\n`);
+  // A path whose content was not read, then or now, could have changed without a trace in the fingerprint.
+  const blind = [...new Set([...unseenOf(rec), ...unseenOf(now)])];
+  if (blind.length) {
+    io.stdout.write(`stale: ${where} cannot be said to stand: ${UNSEEN_WHAT} (${blind.slice(0, 5).join(', ')}${blind.length > 5 ? ', ...' : ''}); commit or remove them and run the commands again\n`);
+    return 1;
+  }
+  // The fingerprint is the same whether the verified changes are committed or not: say how many paths git still
+  // lists as changed, deleted or untracked, so that a commit of part of them is not taken for all of them.
+  const open = now.dirty > 0 ? `; note: ${now.dirty} changed or untracked file(s) are not in commit ${now.commit}` : '';
+  io.stdout.write(`stands: ${where} is for the checkout as it is now (files git ignores are not compared); ${rec.commands.length} command(s), index ${path.join(p.taskDir, INDEX_NAME)}${open}\n`);
   return 0;
 }
 
@@ -351,10 +407,15 @@ async function pass(p, io, deps) {
   const at = deps.now();
   const label = p.label ?? stampOf(at);
   const dir = path.join(p.taskDir, label);
-  if (fs.existsSync(dir)) {
+  // The folder of the pass is taken by creating it, which fails when it is there: of two passes that choose the
+  // same label only one gets it, and the other writes nothing.
+  fs.mkdirSync(p.taskDir, { recursive: true });
+  try {
+    fs.mkdirSync(dir);
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
     throw new UsageError(`the label ${label} was used for ${p.key} already (${dir}); evidence is never written over, choose another`);
   }
-  fs.mkdirSync(dir, { recursive: true });
   const rel = (file) => path.relative(p.project, file).split(path.sep).join('/');
   const rec = {
     task: p.key, label, at: at.toISOString(), checkout: p.checkout, shell: p.shell, ...snapshotOf(p.checkout),
@@ -376,7 +437,7 @@ async function pass(p, io, deps) {
       const logFile = path.join(dir, `${n}.log`);
       const r = await runOne({ spec: specs[i], cwd: p.checkout, env: deps.env, timeoutMs: p.timeoutMin * 60000, logFile, command, tag: 'verify' });
       const status = r.timed_out ? 'timed_out' : r.error ? 'not_started' : r.exit_code === 0 ? 'passed' : 'failed';
-      c = { command, status, exit_code: r.exit_code, ms: r.ms, log: rel(logFile), ...(r.error ? { error: r.error } : {}) };
+      c = { command, status, exit_code: r.exit_code, ms: r.ms, log: rel(logFile), ...(r.error ? { error: r.error } : {}), ...(r.output_let_go ? { output_let_go: true } : {}) };
       if (status !== 'passed') {
         failed = status === 'timed_out' ? `command ${n} did not finish in ${p.timeoutMin} min`
           : status === 'not_started' ? `command ${n} could not start`
@@ -396,6 +457,9 @@ async function pass(p, io, deps) {
   const tail = [];
   if (rec.fingerprint_end !== rec.fingerprint) {
     tail.push(`  note: the files of the checkout changed while the commands ran (snapshot ${rec.fingerprint_end ? rec.fingerprint_end.slice(0, 12) : '(none)'} at the end); --check compares with the snapshot at the start`);
+  }
+  if (rec.unseen) {
+    tail.push(`  note: ${UNSEEN_WHAT}: ${rec.unseen.slice(0, 5).join(', ')}${rec.unseen_count > 5 ? ', ...' : ''}; --check will not say that this pass stands`);
   }
   tail.push(rec.passed
     ? `  result: passed, ${ran} of ${rec.commands.length} command(s) exited 0`
