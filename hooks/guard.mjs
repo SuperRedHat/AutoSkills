@@ -31,8 +31,9 @@
 //   hook process has no CODEX_THREAD_ID: identity comes only from the input (session_id, agent_id).
 //   The platform comes from --platform, else from the input (turn_id or a .codex transcript: codex;
 //   permission_mode or a .claude transcript: claude; Codex sends permission_mode too, turn_id wins).
-//   Other tools and other events are allowed. Reads of customer data folders are not checked here: Read
-//   is called often and each hook run starts Node (about 90 ms), so that stays with the settings deny rules.
+//   Other tools and other events are allowed. Reads are not checked here: Read is called often and each
+//   hook run starts Node (about 90 ms). Until AS3-429 a settings deny rule kept the Read tool out of the
+//   customer-data folders; the kit writes none now.
 // Output: nothing on allow, so the normal permission flow goes on. On deny, one UTF-8 JSON line, exit 0:
 //   {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"..."}}
 //   Codex honoured this deny live in C0 in one case only (root thread, an MCP tool, the hook exit 0);

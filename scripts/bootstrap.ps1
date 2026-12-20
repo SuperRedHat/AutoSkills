@@ -14,7 +14,7 @@
   scripts/deploy-kit.mjs, which backs up, keeps a journal and rolls back.
   Order on a new machine:
     1. scripts/bootstrap.ps1                    build and register
-    2. node scripts/deploy-kit.mjs --init-local  local config and canaries
+    2. node scripts/deploy-kit.mjs --init-local  local config and the read-only canary
     3. node scripts/deploy-kit.mjs              review the plan, then --apply
   When the local config or the portable Node is missing, step 4 prints the
   remedy and exits 3 without running deploy-kit, so no hook is registered.
@@ -270,9 +270,8 @@ if ($missing.Count -gt 0) {
   if ($missing -contains 'node') { Write-PortableNodeRemedy $runtime }
   $initArgs = if ($missing -contains 'node') { " --runtime `"$runtime`"" } else { '' }
   if ($missing -contains 'badconfig') { Write-Output "  Fix the JSON in $localConfigPath, or move the file aside so a new one is written:" }
-  Write-Output "  Write the local config (only it and the two canary folders under _private/; it finds the portable Node):"
+  Write-Output "  Write the local config (only it and the read-only canary folder under _private/; it finds the portable Node):"
   Write-Output "    node scripts/deploy-kit.mjs --init-local$initArgs$(Get-LocalConfigOption)"
-  Write-Output "  Then add real customer-data folders to customer_data_dirs in that file by hand."
   Write-Output ""
   Write-Output "Bootstrap stopped: deploy prerequisites missing; deploy-kit was not run."
   exit 3

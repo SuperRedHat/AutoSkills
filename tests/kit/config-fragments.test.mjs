@@ -71,7 +71,7 @@ const DENY_SAMPLES = {
 
 /**
  * The outbound MCP tools the fragment denied until AS3-389 (claude.ai connector tools are
- * mcp__claude_ai_<server>__<tool>). Since the owner let agents send outward (2026-11-23) the fragment holds
+ * mcp__claude_ai_<server>__<tool>). Since AS3-389 (owner decision 2026-11-23) the fragment holds
  * none of them and deploy takes them out of the user's settings.
  */
 const OUTBOUND_MCP = [
@@ -207,6 +207,16 @@ describe('Claude settings fragment', () => {
     assert.deepEqual(mergeClaudeSettings(merged, { permissions: { deny: deny.slice() } }), merged, 'a second merge changes nothing');
     assert.deepEqual(mergeClaudeSettings(null, { permissions: { deny: deny.slice() } }).permissions.deny, deny);
     assert.deepEqual(mergeClaudeSettings({ permissions: {} }, {}), { permissions: {} });
+    // AS3-429: the Read rules for former customer-data folders are handed in and go; a rule that only looks
+    // like one (a file in the folder, another tool, another folder) stays.
+    const customer = ['Read(//d/customers/**)', 'Read(//d/more customers/**)'];
+    const stays = [own[1], 'Read(//d/customers/a.txt)', 'Edit(//d/customers/**)', 'Read(//d/customers-archive/**)'];
+    const cur2 = { permissions: { deny: [stays[0], customer[0], stays[1], stays[2], customer[1], stays[3]] } };
+    const out2 = mergeClaudeSettings(cur2, { permissions: { deny: deny.slice() } }, customer);
+    assert.deepEqual(out2.permissions.deny, [...stays, ...deny]);
+    assert.equal(cur2.permissions.deny.length, 6, 'the input is not changed');
+    assert.deepEqual(mergeClaudeSettings(out2, { permissions: { deny: deny.slice() } }, customer), out2, 'a second merge changes nothing');
+    assert.deepEqual(mergeClaudeSettings(cur2, { permissions: { deny: deny.slice() } }).permissions.deny.length, 6 + deny.length, 'nothing is taken out unless it is handed in');
   });
 
   test('the sample matcher reads PowerShell rules case-insensitively, as PowerShell does', () => {
@@ -215,12 +225,12 @@ describe('Claude settings fragment', () => {
     assert.ok(!denied(RETIRED_CLAUDE_DENY, 'Bash', 'GH PR create --fill'));
   });
 
-  test('outbound MCP tools have no deny rule (AS3-389: agents may send outward)', () => {
+  test('outbound MCP tools have no deny rule (AS3-389: the contract, not a deny rule, decides what is sent)', () => {
     for (const t of OUTBOUND_MCP) assert.ok(!deny.includes(t), `still denied: ${t}`);
     assert.deepEqual(deny.filter((r) => r.startsWith('mcp__')), [], 'no MCP deny rule in the fragment');
   });
 
-  test('no path rules in the fragment: read-only and customer folders are generated at deploy time', () => {
+  test('no path rules in the fragment: the Edit rules for read-only folders are generated at deploy time, and no Read rule is (AS3-429)', () => {
     const pathRules = deny.map(parseRule).filter((r) => ['Read', 'Edit', 'Write', 'NotebookEdit'].includes(r.tool));
     assert.deepEqual(pathRules, []);
   });
@@ -382,9 +392,12 @@ describe('local config example', () => {
   const local = readJson(KIT_LOCAL);
 
   test('documents every local field with placeholders only', () => {
-    for (const k of ['readonly_dirs', 'customer_data_dirs', 'runtime', 'portable_node', 'projects_root',
+    for (const k of ['readonly_dirs', 'runtime', 'portable_node', 'projects_root',
       'restore_tool', 'deploy_options']) assert.ok(Object.hasOwn(local, k), k);
-    assert.ok(Array.isArray(local.readonly_dirs) && Array.isArray(local.customer_data_dirs));
+    assert.ok(Array.isArray(local.readonly_dirs));
+    // AS3-429: customer_data_dirs is retired; the example neither holds nor documents it.
+    assert.ok(!Object.hasOwn(local, 'customer_data_dirs'));
+    assert.ok(!local._comment.some((line) => /customer/i.test(line) || line.includes('客户数据')));
     for (const k of ['runtime', 'portable_node', 'projects_root', 'restore_tool']) assert.match(local[k], /^<[a-z-]+>/, k);
     for (const d of local.readonly_dirs) assert.match(d, /^<[a-z-]+>$/);
     assert.deepEqual(Object.keys(local.deploy_options).sort(), ['claude_contract', 'retire_legacy_agents']);

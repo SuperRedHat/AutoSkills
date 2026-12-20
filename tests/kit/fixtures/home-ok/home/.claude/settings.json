@@ -14,8 +14,7 @@
     ],
     "deny": [
       "Bash(rm -rf /)",
-      "Edit(<projects-posix>/demo/frozen/**)",
-      "Read(<projects-posix>/demo/customer-data/**)"
+      "Edit(<projects-posix>/demo/frozen/**)"
     ]
   },
   "hooks": {
