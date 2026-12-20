@@ -43,6 +43,8 @@ import { RETIRED_PUSH_DENY, RETIRED_PUBLISH_DENY } from '../../scripts/lib/kit-t
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GUARD = path.join(REPO, 'hooks', 'guard.mjs');
 const REASON_HINT = '用户本人可以在普通终端推送';
+// AS3-424: the deny reason also names the way the Codex main session pushes when the owner asks for it.
+const REASON_ENTRY = 'project-next 技能的“Codex 推送”专用入口，由用户在它弹出的确认窗里点同意；子代理不推送';
 
 const temps = [];
 const links = [];
@@ -1239,6 +1241,8 @@ describe('rule 1: a push is asked only where the owner can answer (AS3-379)', ()
     assert.match(refused.reason, /拒绝了这条命令/);
     assert.match(refused.reason, /确认窗/);
     assert.match(refused.reason, new RegExp(REASON_HINT));
+    assert.ok(refused.reason.includes(REASON_ENTRY), 'the deny reason names the Codex push entry');
+    assert.match(refused.reason, /代理不要换写法重试/);
     // A publish is asked in the owner's words too: it names the command, says it may not be undone, and that a yes is needed.
     const publish = inMode('default', 'npm publish');
     assert.equal(publish.decision, 'ask');
@@ -1534,6 +1538,7 @@ describe('hook contract (spawned guard)', () => {
       const o = JSON.parse(deny.out.trim()).hookSpecificOutput;
       assert.equal(o.permissionDecision, 'deny', form.via);
       assert.match(o.permissionDecisionReason, new RegExp(REASON_HINT), form.via);
+      assert.ok(o.permissionDecisionReason.includes(REASON_ENTRY), `${form.via}: the deny reason names the Codex push entry`);
       assert.ok(!o.permissionDecisionReason.startsWith(ERROR_DENY_MARK), `${form.via}: a rule deny is not an error deny`);
     }
   });
