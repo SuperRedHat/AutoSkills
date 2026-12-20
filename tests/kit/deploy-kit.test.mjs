@@ -224,36 +224,35 @@ test('dry-run without a local config exits 2 and names --init-local', () => {
   assert.deepEqual(fs.readdirSync(sb.privateDir), []);
 });
 
-test('--init-local writes the local config and the two canaries, and keeps owner edits on a re-run', () => {
+test('--init-local writes the local config and the read-only canary, and keeps owner edits on a re-run', () => {
   const sb = sandbox({ init: false });
   const homeBefore = treeHash(sb.home);
   const projectsBefore = treeHash(sb.projects);
   const r = run(['--init-local', '--runtime', sb.runtime, '--projects-root', sb.projects, '--local-config', sb.localConfig]);
   assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /customer/i, 'the output no longer speaks of customer-data folders');
   const cfg = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
   const ro = fwd(path.join(sb.privateDir, 'eval', 'smoke', 'readonly-canary'));
-  const cu = fwd(path.join(sb.privateDir, 'eval', 'smoke', 'customer-canary'));
   assert.deepEqual(cfg.readonly_dirs.sort(), [
     fwd(path.join(sb.projects, 'archive-study', 'phase1-archive')),
     fwd(path.join(sb.projects, 'demo-app', 'vendor-frozen')),
     ro,
   ].sort());
-  assert.deepEqual(cfg.customer_data_dirs, [cu]);
+  // AS3-429: a new config has no customer_data_dirs, and no customer-data canary is made.
+  assert.deepEqual(Object.keys(cfg), ['readonly_dirs', 'runtime', 'portable_node', 'projects_root', 'restore_tool']);
   assert.equal(cfg.runtime, fwd(sb.runtime));
   assert.equal(cfg.portable_node, fwd(path.join(sb.runtime, 'node-v1.10.0-win-x64', 'node.exe')));
   assert.equal(cfg.projects_root, fwd(sb.projects));
   assert.equal(cfg.restore_tool, fwd(RESTORE_TOOL), 'a new local config points at the restore tool in git');
   assert.equal(cfg.deploy_options, undefined, 'deploy_options is written by --apply, not by --init-local');
-  for (const dir of [ro, cu]) assert.ok(fs.readFileSync(path.join(dir, 'README.txt'), 'utf8').length > 0);
-  // Only the local config and the canaries were written.
-  assert.deepEqual(Object.keys(treeHash(sb.privateDir)).sort(), ['.', 'eval', 'eval/smoke', 'eval/smoke/customer-canary',
-    'eval/smoke/customer-canary/README.txt', 'eval/smoke/readonly-canary', 'eval/smoke/readonly-canary/README.txt', 'kit-local.json']);
+  assert.ok(fs.readFileSync(path.join(ro, 'README.txt'), 'utf8').length > 0);
+  // Only the local config and the canary were written.
+  assert.deepEqual(Object.keys(treeHash(sb.privateDir)).sort(), ['.', 'eval', 'eval/smoke',
+    'eval/smoke/readonly-canary', 'eval/smoke/readonly-canary/README.txt', 'kit-local.json']);
   assert.deepEqual(treeHash(sb.home), homeBefore);
   assert.deepEqual(treeHash(sb.projects), projectsBefore);
 
-  // The owner adds a customer folder and a deploy records its options: a re-run keeps both.
-  const extra = fwd(path.join(sb.root, 'customer-real'));
-  cfg.customer_data_dirs.push(extra);
+  // A deploy records its options: a re-run keeps them.
   cfg.deploy_options = { claude_contract: 'inline', retire_legacy_agents: true };
   fs.writeFileSync(sb.localConfig, `${JSON.stringify(cfg, null, 2)}\n`);
   const before = fs.readFileSync(sb.localConfig, 'utf8');
@@ -261,6 +260,36 @@ test('--init-local writes the local config and the two canaries, and keeps owner
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /already current/);
   assert.equal(fs.readFileSync(sb.localConfig, 'utf8'), before);
+});
+
+test('--init-local keeps a config written before AS3-429 byte for byte: the retired customer_data_dirs stays in its place', () => {
+  const sb = sandbox({ init: false });
+  assert.equal(run(['--init-local', '--runtime', sb.runtime, '--projects-root', sb.projects, '--local-config', sb.localConfig]).status, 0);
+  const fresh = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
+  // The file as an earlier kit wrote it: the key right after readonly_dirs, the customer canary and one folder
+  // the owner added by hand.
+  const cu = [fwd(path.join(sb.privateDir, 'eval', 'smoke', 'customer-canary')), fwd(path.join(sb.root, 'customer-real'))];
+  for (const [name, list] of [['with folders', cu], ['an empty list', []]]) {
+    const { readonly_dirs: readonly, ...rest } = fresh;
+    const old = { readonly_dirs: readonly, customer_data_dirs: list, ...rest, deploy_options: { claude_contract: 'import', retire_legacy_agents: false } };
+    fs.writeFileSync(sb.localConfig, `${JSON.stringify(old, null, 2)}\n`);
+    const before = fs.readFileSync(sb.localConfig, 'utf8');
+    const privateBefore = treeHash(sb.privateDir);
+    const again = run(['--init-local', '--local-config', sb.localConfig]);
+    assert.equal(again.status, 0, `${name}: ${again.stderr}`);
+    assert.match(again.stdout, /already current/, name);
+    assert.equal(fs.readFileSync(sb.localConfig, 'utf8'), before, name);
+    // No customer canary is made for it either.
+    assert.deepEqual(treeHash(sb.privateDir), privateBefore, name);
+    assert.deepEqual(readLocalConfig(sb.localConfig).customer_data_dirs, list, name);
+  }
+  // A config without the key reads without it; one that has it is still checked.
+  fs.writeFileSync(sb.localConfig, `${JSON.stringify(fresh, null, 2)}\n`);
+  assert.equal(readLocalConfig(sb.localConfig).customer_data_dirs, undefined);
+  fs.writeFileSync(sb.localConfig, `${JSON.stringify({ ...fresh, customer_data_dirs: ['relative/dir'] }, null, 2)}\n`);
+  const bad = run(sb.rootArgs);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /customer_data_dirs must be a list of absolute paths/);
 });
 
 test('a malformed local config is a setup error', () => {
@@ -351,14 +380,15 @@ test('settings.json: the merge keeps permissions, hooks, plugins and other keys,
   assert.equal(after.env.SYNTHETIC_FLAG, '1');
   assert.deepEqual(after.hooks.Stop, before.hooks.Stop);
   assert.deepEqual(Object.keys(after).slice(0, Object.keys(before).length), Object.keys(before), 'existing keys keep their order');
-  // Deny: the user's rule first, then every fragment rule (none since AS3-389), then the generated folder rules.
+  // Deny: the user's rule first, then every fragment rule (none since AS3-389), then the generated folder rules:
+  // one Edit rule per read-only folder, and since AS3-429 no Read rule.
   assert.equal(after.permissions.deny[0], 'Bash(rm -rf *)');
   for (const rule of fragment.permissions?.deny ?? []) assert.ok(after.permissions.deny.includes(rule), rule);
   const ro = local.readonly_dirs.map((d) => claudePathRule('Edit', d));
-  const cu = local.customer_data_dirs.map((d) => claudePathRule('Read', d));
-  assert.deepEqual(after.permissions.deny.slice(-(ro.length + cu.length)), [...ro, ...cu]);
+  assert.deepEqual(after.permissions.deny.slice(-ro.length), ro);
   assert.equal(ro.length, 3);
-  for (const r of [...ro, ...cu]) assert.match(r, /^(?:Edit|Read)\(\/\/[^()]+\/\*\*\)$/);
+  for (const r of ro) assert.match(r, /^Edit\(\/\/[^()]+\/\*\*\)$/);
+  assert.deepEqual(after.permissions.deny.filter((r) => r.startsWith('Read(')), before.permissions.deny.filter((r) => r.startsWith('Read(')), 'no Read rule is generated');
   // Kit keys are set.
   assert.equal(after.subagentPromptCacheTtl, '1h');
   assert.deepEqual(after.worktree, { baseRef: 'head' });
@@ -389,6 +419,50 @@ test('settings.json: the merge keeps permissions, hooks, plugins and other keys,
   assert.ok(crlf.includes('\r\n') && !/[^\r]\n/.test(crlf));
   assert.match(crlf, /^\{\r\n {4}"model"/);
   assert.deepEqual(JSON.parse(crlf), after);
+});
+
+test('settings.json: the Read rules an earlier deploy wrote for customer-data folders are taken out, and only those (AS3-429)', () => {
+  const sb = sandbox();
+  const file = path.join(sb.home, '.claude', 'settings.json');
+  const before = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // The local config as an earlier kit wrote it: two customer-data folders; one of them is read-only too.
+  const cfg = JSON.parse(fs.readFileSync(sb.localConfig, 'utf8'));
+  const frozen = cfg.readonly_dirs.find((d) => d.endsWith('/vendor-frozen'));
+  const customer = [fwd(path.join(sb.root, 'customer-real')), frozen];
+  fs.writeFileSync(sb.localConfig, `${JSON.stringify({ ...cfg, customer_data_dirs: customer }, null, 2)}\n`);
+  const kitRead = customer.map((d) => claudePathRule('Read', d));
+  // The settings as that deploy left them, plus rules of the user's own: a Read rule for another folder, a Read
+  // rule for a file inside a customer folder, an Edit rule for a customer folder.
+  const own = [claudePathRule('Read', path.join(sb.root, 'my-secrets')), `${kitRead[0].slice(0, -'/**)'.length)}/notes.txt)`, claudePathRule('Edit', customer[0])];
+  const planted = { ...before, permissions: { ...before.permissions, deny: [...before.permissions.deny, kitRead[0], ...own, kitRead[1]] } };
+  fs.writeFileSync(file, `${JSON.stringify(planted, null, 2)}\n`);
+
+  const local = localOf(sb);
+  const entry = planned(buildPlan(rootsOf(sb), { local }), file);
+  const after = JSON.parse(content(entry));
+  const ro = local.readonly_dirs.map((d) => claudePathRule('Edit', d));
+  for (const rule of kitRead) assert.ok(!after.permissions.deny.includes(rule), `still there: ${rule}`);
+  for (const rule of [...before.permissions.deny, ...own, ...ro]) assert.ok(after.permissions.deny.includes(rule), `gone: ${rule}`);
+  assert.deepEqual(after.permissions.deny, [...before.permissions.deny, ...own, ...ro], 'everything else stays, in its order');
+  // The plan names each rule it takes out, so a dry run shows them before anything is written.
+  assert.match(entry.reason, /; takes out 2 Read deny rule\(s\) for customer-data folders, the kit no longer writes them: /);
+  for (const rule of kitRead) assert.ok(entry.reason.includes(rule), rule);
+  for (const rule of own) assert.ok(!entry.reason.includes(rule), rule);
+  const text = run(sb.rootArgs).stdout;
+  assert.ok(text.includes('takes out 2 Read deny rule(s) for customer-data folders'), text.slice(0, 2000));
+
+  // Applied, a second plan leaves the file alone and names nothing.
+  fs.writeFileSync(file, entry.content);
+  const again = buildPlan(rootsOf(sb), { local });
+  assert.equal(planned(again, file), undefined, 'settings.json is not planned again');
+  assert.deepEqual(mergeClaudeSettings(after, { permissions: { deny: ro } }, kitRead), after);
+
+  // Without the retired key nothing is looked for: the same rules stay where they are.
+  fs.writeFileSync(sb.localConfig, `${JSON.stringify(cfg, null, 2)}\n`);
+  fs.writeFileSync(file, `${JSON.stringify(planted, null, 2)}\n`);
+  const kept = planned(buildPlan(rootsOf(sb), { local: localOf(sb) }), file);
+  for (const rule of kitRead) assert.ok(JSON.parse(content(kept)).permissions.deny.includes(rule), rule);
+  assert.doesNotMatch(kept.reason, /customer-data/);
 });
 
 test('config.toml: only the fragment keys change; comments, order, trust, plugin and MCP sections stay', (t) => {

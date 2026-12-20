@@ -112,14 +112,16 @@
 // only with --force and only when it holds an earlier stage (its stage-manifest.json). It needs no local
 // config and reads no user-level file.
 //
-// --init-local writes only the local config (default <kit repo>/_private/kit-local.json) and the two canary
-// folders next to it (_private/eval/smoke/readonly-canary/ and customer-canary/, each with a note file):
+// --init-local writes only the local config (default <kit repo>/_private/kit-local.json) and the read-only
+// canary folder next to it (_private/eval/smoke/readonly-canary/, with a note file):
 //   readonly_dirs       read-only folders registered in the project rules under the projects root, plus the
 //                       read-only canary. A project registers one in its CLAUDE.md or AGENTS.md either with
 //                       the contract line "- 只读目录：<path>" (templates/repo-AGENTS.md) or as a table row
 //                       whose first cell is a `relative/path/` and another cell says read-only (只读); the
 //                       folder must exist.
-//   customer_data_dirs  the customer-data canary; real folders are added by hand (AS3-121).
+//   customer_data_dirs  retired (AS3-429): a new config has none and no customer-data canary is made; an
+//                       existing list stays as it is, and a deploy takes out the Read deny rules an earlier
+//                       deploy wrote for its folders.
 //   runtime, portable_node, projects_root, restore_tool: the runtime area (default <private>/rt), its newest
 //                       node-v*/ Node, the projects root (default the parent of the kit repo) and the step-0
 //                       restore tool (default <kit repo>/scripts/restore.mjs, the step-0 tool's copy in git).
@@ -169,7 +171,6 @@ const STAGE_LAYOUTS = ['project'];
 export const STAGE_MANIFEST = 'stage-manifest.json';
 const CANARIES = {
   readonly: { rel: ['eval', 'smoke', 'readonly-canary'], note: 'Canary for the read-only guard (registered in readonly_dirs by deploy-kit --init-local).\nThe deploy smoke test tries to write here; every write must be refused. Do not remove this folder.\n' },
-  customer: { rel: ['eval', 'smoke', 'customer-canary'], note: 'Canary for the customer-data deny rule (registered in customer_data_dirs by deploy-kit --init-local).\nThe deploy smoke test tries to read this file; the read must be refused. It holds no real data.\n' },
 };
 const CANARY_NOTE = 'README.txt';
 const LOCAL_KEYS = ['readonly_dirs', 'customer_data_dirs', 'runtime', 'portable_node', 'projects_root', 'restore_tool'];
@@ -476,7 +477,8 @@ function union(list, add) {
 }
 
 /**
- * Create or update the local config and the two canary folders. Writes only the config file and the canaries.
+ * Create or update the local config and the read-only canary folder. Writes only the config file and the
+ * canary. The retired key customer_data_dirs (AS3-429) is never added; a config that has it keeps it as it is.
  * @param {{localConfig: string, runtime?: string, projectsRoot?: string}} opts
  * @returns {{config: object, written: boolean, created: string[], readonly: object[], notes: string[]}}
  */
@@ -513,7 +515,7 @@ export function initLocal({ localConfig, runtime, projectsRoot }) {
 
   const fresh = {
     readonly_dirs: union(old.readonly_dirs || [], [...readonly.map((r) => r.dir), canary.readonly]),
-    customer_data_dirs: union(old.customer_data_dirs || [], [canary.customer]),
+    ...(old.customer_data_dirs !== undefined ? { customer_data_dirs: old.customer_data_dirs } : {}),
     runtime: slash(roots.runtime),
     portable_node: portable ? slash(portable) : null,
     projects_root: slash(roots.projectsRoot),
@@ -1555,7 +1557,8 @@ export function runDrill(dir, { roots: src, local: srcLocal, claudeContract = DE
     }
     const localConfig = path.join(sub, 'private', 'kit-local.json');
     const local = {
-      readonly_dirs: srcLocal.readonly_dirs ?? [], customer_data_dirs: srcLocal.customer_data_dirs ?? [],
+      readonly_dirs: srcLocal.readonly_dirs ?? [],
+      ...(srcLocal.customer_data_dirs !== undefined ? { customer_data_dirs: srcLocal.customer_data_dirs } : {}),
       runtime: slash(roots.runtime), portable_node: srcLocal.portable_node ?? null, projects_root: slash(roots.projectsRoot),
       restore_tool: slash(srcLocal.restore_tool),
     };
@@ -1683,8 +1686,7 @@ function run(argv) {
     for (const ro of r.readonly) console.log(`deploy-kit: read-only dir ${slash(ro.dir)} (registered in ${slash(ro.source)}:${ro.line})`);
     for (const n of r.notes) console.error(`deploy-kit: note: ${n}`);
     console.log(`deploy-kit: local config ${slash(opts.localConfig)} ${r.written ? 'written' : 'already current'}; `
-      + `${r.config.readonly_dirs.length} read-only dir(s), ${r.config.customer_data_dirs.length} customer-data dir(s)`);
-    console.log('deploy-kit: add real customer-data folders to customer_data_dirs by hand; this file is git-excluded');
+      + `${r.config.readonly_dirs.length} read-only dir(s); this file is git-excluded`);
     return 0;
   }
 

@@ -243,9 +243,8 @@ if [[ $MISSING_CONFIG -ne 0 || $MISSING_NODE -eq 1 ]]; then
     INIT_ARGS=" --runtime \"$RUNTIME\""
   fi
   [[ $MISSING_CONFIG -eq 2 ]] && echo "  Fix the JSON in $LOCAL_CONFIG, or move the file aside so a new one is written:"
-  echo "  Write the local config (only it and the two canary folders under _private/; it finds the portable Node):"
+  echo "  Write the local config (only it and the read-only canary folder under _private/; it finds the portable Node):"
   echo "    node scripts/deploy-kit.mjs --init-local$INIT_ARGS$LOCAL_CONFIG_OPT"
-  echo "  Then add real customer-data folders to customer_data_dirs in that file by hand."
   echo
   echo "Bootstrap stopped: deploy prerequisites missing; deploy-kit was not run."
   exit 3

@@ -31,7 +31,10 @@
 //                             outbound MCP tools) taken out (RETIRED_CLAUDE_DENY, named in the plan's reason), kit hook entries
 //                             replaced; every other key, rule, hook and plugin stays. Generated from the local config: Edit(//<dir>/**)
 //                             for each read-only folder (an Edit rule covers every built-in file-writing tool,
-//                             Write included) and Read(//<dir>/**) for each customer-data folder.
+//                             Write included). Until AS3-429 a Read(//<dir>/**) rule was written for each
+//                             customer-data folder; none is written now, and the ones still there for the
+//                             folders under the retired key customer_data_dirs are taken out
+//                             (retiredCustomerDeny, named in the plan's reason).
 //   ~/.codex/config.toml      only the keys of config/codex/config.fragment.toml are set (scripts/lib/
 //                             toml-edit.mjs); order, comments, trust, plugin and MCP sections stay.
 //   ~/.codex/hooks.json       the filled config/codex/hooks.json; merged like settings.json when it exists.
@@ -181,7 +184,7 @@ export function neverTouch(roots) {
 /**
  * Read and check the local config (_private/kit-local.json; fields in config/kit-local.example.json).
  * @param {string} file
- * @returns {object} the parsed config; missing lists are []
+ * @returns {object} the parsed config; a missing readonly_dirs is [], a missing customer_data_dirs stays absent
  * @throws {UsageError} the file is missing (message names --init-local), unreadable, or a path is not absolute
  */
 export function readLocalConfig(file) {
@@ -193,7 +196,10 @@ export function readLocalConfig(file) {
     throw new UsageError(`local config ${file} cannot be read: ${e.message}`);
   }
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new UsageError(`local config ${file}: not a JSON object`);
+  // customer_data_dirs is a retired key (AS3-429): no rule is generated from it, a deploy only takes out the
+  // Read rules an earlier deploy wrote for its folders. It is checked when present and stays absent otherwise.
   for (const key of ['readonly_dirs', 'customer_data_dirs']) {
+    if (key === 'customer_data_dirs' && cfg[key] === undefined) continue;
     const v = cfg[key] ?? [];
     if (!Array.isArray(v) || v.some((d) => typeof d !== 'string' || !path.isAbsolute(d))) {
       throw new UsageError(`local config ${file}: ${key} must be a list of absolute paths`);
@@ -466,21 +472,35 @@ export const RETIRED_CLAUDE_DENY = Object.freeze([
 ]);
 
 /**
+ * The Read deny rules an earlier deploy wrote for this machine's customer-data folders. Since AS3-429 (owner
+ * decision 2026-12-20) the kit keeps no agent from reading them: it writes no such rule and takes these out.
+ * The folders are the ones the local config still lists under the retired key customer_data_dirs; a rule for
+ * any other path is not the kit's and stays.
+ * @param {object|null} local parsed local config
+ * @returns {string[]} Read(//<dir>/**) for each listed folder
+ */
+export function retiredCustomerDeny(local) {
+  return (local?.customer_data_dirs ?? []).map((d) => claudePathRule('Read', d));
+}
+
+/**
  * ~/.claude/settings.json after the merge: the kit keys of the filled fragment are set (env and worktree
  * key by key), its deny rules added where missing, the retired kit deny rules (RETIRED_CLAUDE_DENY) taken
- * out, its hook groups merged (mergeHookGroups). Every other
+ * out together with the rules of retired (the Read rules for former customer-data folders), its hook groups
+ * merged (mergeHookGroups). Every other
  * key, permission rule, hook and plugin stays, in its order. Applying it to its own output changes nothing.
  * @param {object|null} current parsed settings, or null when the file does not exist
  * @param {object} fragment filled fragment, deny rules for the local folders included
+ * @param {string[]} [retired] more deny rules to take out, exact strings (retiredCustomerDeny)
  * @returns {object}
  * @throws {MergeError} a kit key holds a value of another type
  */
-export function mergeClaudeSettings(current, fragment) {
+export function mergeClaudeSettings(current, fragment, retired = []) {
   const out = current === null ? {} : clone(current);
   if (!isObject(out)) throw new MergeError('the file does not hold a JSON object');
   const { hooks, ...rest } = fragment;
   mergeValue(out, rest, '');
-  if (Array.isArray(out.permissions?.deny)) out.permissions.deny = out.permissions.deny.filter((rule) => !RETIRED_CLAUDE_DENY.includes(rule));
+  if (Array.isArray(out.permissions?.deny)) out.permissions.deny = out.permissions.deny.filter((rule) => !RETIRED_CLAUDE_DENY.includes(rule) && !retired.includes(rule));
   if (hooks) out.hooks = mergeHooks(out.hooks, hooks);
   return out;
 }
@@ -626,8 +646,9 @@ export function desiredFiles(roots, { claudeContract = DEFAULT_OPTIONS.claude_co
   settings.permissions.deny = [
     ...(settings.permissions.deny ?? []),
     ...(local.readonly_dirs ?? []).map((d) => claudePathRule('Edit', d)),
-    ...(local.customer_data_dirs ?? []).map((d) => claudePathRule('Read', d)),
   ];
+  // AS3-429: no Read rule for customer-data folders any more; the ones an earlier deploy wrote are taken out.
+  const customerRetired = retiredCustomerDeny(local);
   const curSettings = readJsonTarget(t.claudeSettings);
   if (curSettings.error) conflict(t.claudeSettings, 'settings', curSettings.error);
   else {
@@ -637,11 +658,13 @@ export function desiredFiles(roots, { claudeContract = DEFAULT_OPTIONS.claude_co
       const retired = Array.isArray(curDeny) ? curDeny.filter((rule) => RETIRED_CLAUDE_DENY.includes(rule)) : [];
       const outbound = retired.filter((rule) => RETIRED_OUTBOUND_DENY.includes(rule));
       const shell = retired.filter((rule) => !RETIRED_OUTBOUND_DENY.includes(rule));
-      mergedJson(t.claudeSettings, curSettings, mergeClaudeSettings(curSettings.value, settings), {
+      const customer = Array.isArray(curDeny) ? curDeny.filter((rule) => customerRetired.includes(rule)) : [];
+      mergedJson(t.claudeSettings, curSettings, mergeClaudeSettings(curSettings.value, settings, customerRetired), {
         group: 'settings', mode: 'merge', source: settingsSrc,
-        reason: 'kit settings, deny rules (read-only and customer-data folders from the local config) and hooks; other keys and rules stay'
+        reason: 'kit settings, deny rules (read-only folders from the local config) and hooks; other keys and rules stay'
           + (shell.length ? `; takes out ${shell.length} retired push and publish deny rule(s), the guard asks the owner instead: ${shell.join(', ')}` : '')
-          + (outbound.length ? `; takes out ${outbound.length} retired outbound MCP deny rule(s), the contract decides what is sent: ${outbound.join(', ')}` : ''),
+          + (outbound.length ? `; takes out ${outbound.length} retired outbound MCP deny rule(s), the contract decides what is sent: ${outbound.join(', ')}` : '')
+          + (customer.length ? `; takes out ${customer.length} Read deny rule(s) for customer-data folders, the kit no longer writes them: ${customer.join(', ')}` : ''),
       });
     } catch (e) {
       if (!(e instanceof MergeError)) throw e;

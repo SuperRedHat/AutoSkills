@@ -10,8 +10,8 @@
 //
 // Roots: the same three roots as deploy-kit (scripts/lib/kit-targets.mjs): --home (default the user
 // directory), --runtime and --projects-root (default runtime and projects_root in the local config). The
-// local config (default <kit repo>/_private/kit-local.json) gives the read-only and customer-data folders
-// the deny rules are generated from and the portable Node; without it those rows cannot be checked and the
+// local config (default <kit repo>/_private/kit-local.json) gives the read-only folders the deny rules are
+// generated from and the portable Node; without it those rows cannot be checked and the
 // local config row is a FAIL. Tests pass all roots and a local config in a temp dir.
 //
 // Checks (1-2 from AS3-116a, 3-6 from AS3-116b):
@@ -105,7 +105,7 @@ import { parseArgs } from 'node:util';
 import {
   KIT_REPO, DEFAULT_LOCAL_CONFIG, KIT_HOOK_SCRIPTS, HOOK_CONFIG_NAME, KIT_SKILLS, RETIRED_SKILLS, KIT_AGENTS, LEGACY_AGENTS, LEGACY_SKILL_DIRS,
   DEFAULT_OPTIONS, UsageError, targetMap, readLocalConfig, recordedOptions, desiredFiles, listFiles, claudePathRule, isKitHook,
-  slash, pathKey, within, RETIRED_OUTBOUND_DENY,
+  slash, pathKey, within, RETIRED_OUTBOUND_DENY, retiredCustomerDeny,
 } from './lib/kit-targets.mjs';
 import { keyValues, getValue, TomlEditError } from './lib/toml-edit.mjs';
 import { PROBE_ENV, UNATTENDED_ENV, ERROR_DENY_MARK } from '../hooks/guard.mjs';
@@ -466,7 +466,6 @@ function claudeChecks(ctx, sec, { managed }) {
   else sec.pass('claude.rules.push', pushItem, 'none: the guard decides a push and a publish (asks the owner on Claude); only rules that name git and push, gh, or npm and publish are looked for, a wide rule such as Bash(git *) is not');
   const folders = [
     ['readonly', 'Claude deny: read-only folders', 'Edit', 'readonly_dirs'],
-    ['customer', 'Claude deny: customer-data folders', 'Read', 'customer_data_dirs'],
   ];
   for (const [kind, item, tool, key] of folders) {
     if (!local) { sec.warn(`claude.deny.${kind}`, item, 'no local config: the folders are not known'); continue; }
@@ -476,6 +475,14 @@ function claudeChecks(ctx, sec, { managed }) {
     else if (!missing.length) sec.pass(`claude.deny.${kind}`, item, `${want.length} ${tool} rule(s) present`);
     else sec.fail(`claude.deny.${kind}`, item, `${missing.length} of ${want.length} missing: ${listSome(missing)}`, deployFix(ctx));
   }
+  // Until AS3-429 the kit wrote Read(//<dir>/**) for every folder under customer_data_dirs. It no longer does
+  // (owner decision 2026-12-20), and a deploy takes the old rules out; one that is still there keeps the Read
+  // tool out of that folder. Without folders under the retired key there is nothing to look for and no row.
+  const customerDirs = local?.customer_data_dirs ?? [];
+  const oldCustomer = retiredCustomerDeny(local).filter((r) => have.has(r));
+  const customerItem = 'Claude Read deny rules for customer-data folders the kit used to write';
+  if (oldCustomer.length) sec.warn('claude.rules.customer', customerItem, `${oldCustomer.length} still there: ${listSome(oldCustomer)}: the Read tool stays blocked in these folders although the kit no longer protects them (Read 工具在这些目录里照旧被拦)`, `${deployFix(ctx)} (it takes them out); delete them by hand otherwise`);
+  else if (customerDirs.length) sec.pass('claude.rules.customer', customerItem, `none left for the ${customerDirs.length} folder(s) still listed under customer_data_dirs (a retired key of the local config)`);
 
   // Hook registration: each kit group of the fragment under its event and matcher, the guard with onFailure: block.
   const entries = kitHookEntries(settings.hooks);

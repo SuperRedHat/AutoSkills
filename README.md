@@ -179,7 +179,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 
   **守卫运行时报错。** 守卫会把原因写入 stderr。Claude 上退出 2，按 `onFailure: "block"` 拦下这次调用；Codex 上输出拒绝 JSON（理由写明守卫出错和原因）并退出 0，Codex 照 JSON 拦下。Codex 上不靠退出 2，是因为 Windows PowerShell 5.1 的 `-Command` 会把退出 2 改成 1，而 Codex 只在退出 2 时拦。守卫自身报错和运行时无法启动有不同后果，见[残余风险](#残余风险)。恢复方法见 [docs/deploy.md](docs/deploy.md#钩子运行时缺失时怎么恢复)。每次运行写一行心跳（只记时间、平台、事件和决定），检查脚本据此确认钩子真的跑过。
 - **SessionStart 钩子** `hooks/session-start.mjs`（只在 Claude 注册）：startup、resume、compact 时注入几行提示和会话 id。配置里的套件路径有效时会附上 `ledger` 和 `verify` 的调用入口。
-- **Claude 的 deny 规则**：设置片段（`config/claude/settings.fragment.json`）里一条也没有；只读目录的 Edit、客户数据目录的 Read 由部署脚本按本地配置生成。推送和发布没有 deny 规则：deny 规则先于守卫的询问，留着就弹不了确认窗，这些命令由守卫管。对外发送类的 MCP 工具（Gmail 发信、回复、转发，Drive 共享，日历建事件、改事件、回复邀请）2026-11-23 起也没有 deny 规则，工具本身不被拦；契约写的是你说过代理才可以发。部署时会把以前写进去的那 107 条去掉（git push 10 条，gh 的写操作和 npm publish 90 条，对外发送 7 条），预演的理由里逐条列出。你自己另加的规则不动；只是你要是自己再写回这 107 条里的某一条，下次部署还会把它去掉。
+- **Claude 的 deny 规则**：设置片段（`config/claude/settings.fragment.json`）里一条也没有；只读目录的 Edit 规则由部署脚本按本地配置生成；客户数据目录的 Read 规则 3.4.0 起不再生成，以前写进去的在部署时去掉（见本条末尾）。推送和发布没有 deny 规则：deny 规则先于守卫的询问，留着就弹不了确认窗，这些命令由守卫管。对外发送类的 MCP 工具（Gmail 发信、回复、转发，Drive 共享，日历建事件、改事件、回复邀请）2026-11-23 起也没有 deny 规则，工具本身不被拦；契约写的是你说过代理才可以发。部署时会把以前写进去的那 107 条去掉（git push 10 条，gh 的写操作和 npm publish 90 条，对外发送 7 条），预演的理由里逐条列出。你自己另加的规则不动；只是你要是自己再写回这 107 条里的某一条，下次部署还会把它去掉。本地配置里还留着 `customer_data_dirs` 的，部署时也把以前按它写进去的 `Read(//<路径>/**)` 去掉，同样在预演的理由里逐条列出；别的路径的 Read 规则不动。想自己留着某个目录的 Read 规则，先把这个目录从本地配置的 `customer_data_dirs` 里删掉。
 - **Codex 的规则**（`config/codex/rules/autoskills.rules`）：`prefix_rule` 拦简单形式的 git push、gh 写操作、npm publish。规则只匹配简单命令，**只当提醒**，由钩子和 pushurl 兜底。
 - **pushurl**：部署时给项目根目录下所有有远端的仓库设 `pushurl = no_push`（`scripts/set-pushurl.mjs`，先记原值，可恢复），登记的只读目录跳过。
 
@@ -287,8 +287,7 @@ git push (git remote get-url origin) <分支>
 - **PowerShell 7 只用探针量过**：用免安装的 7.7.1 重跑了守卫的解析探针，上一条里的写法是另外执行无害命令试的。断词的空白字符和 Windows PowerShell 5.1 完全一样（基本多文种平面里 ASCII 和代理区之外的码位逐个对过，都是守卫认的那 19 个）；7 才有的 `&&`、`||`、结尾的 `&`、`?:`、`??` 守卫都读得出。没有在拿 PowerShell 7 当 shell 的会话里跑过守卫：开发用的这台电脑 PATH 上没有 `pwsh`。
 - **经 shell 命令写只读目录拦不住**：规则 2 只看 Edit、Write 这类写工具和 apply_patch 的补丁。用 Bash 或 PowerShell 命令往只读目录里写，或用 shell 的 here-doc 把补丁喂给 apply_patch，守卫看不到。
 - **here-doc 和 here-string 的正文不检查**：未加引号的 bash here-doc 和 PowerShell 的 `@"..."@` 里，命令替换照样会执行，守卫看不到；真正挡推送的是 `pushurl = no_push`。
-- **Codex 这边没有读拦截**：客户数据目录的 Read 只靠 Claude 的 deny 规则。
-- **客户数据不再是零例外规则**（3.3.0 之后，部署 main 才有）：契约里原来的“不访问客户数据”一句拿掉了。登记在 `customer_data_dirs` 里的目录，Claude 的 Read 工具照旧被 deny 规则拦下；别的读法（Bash 里列目录、Codex）只看项目契约里“不得访问的数据目录”一项，那一项和别的项目规则一样，本轮指令可以放开。
+- **客户数据目录没有任何读拦截**（3.4.0 起）：契约里原来的“不访问客户数据”一句拿掉了；部署不再给本地配置 `customer_data_dirs` 里的目录生成 Claude 的 Read deny 规则，以前写进去的在部署时去掉；Codex 这边本来就没有读拦截。项目契约模板也不再有“不得访问的数据目录”一项。哪些目录不让代理读，现在要你自己写进项目契约（和别的项目规则一样，本轮指令可以放开，也没有东西拦），或者自己在 `~/.claude/settings.json` 里加 Read deny 规则（只管 Claude 的 Read 工具，Bash 里列目录、Codex 都不受它约束；这个目录不能留在 `customer_data_dirs` 里，否则下次部署会把规则去掉）。
 - **子代理写账本的拦截依赖 agent_id**：哪个平台版本不带了，规则 3 就分不出子代理和主会话。
 - **Codex 里有守卫看不到的写入工具**：`mcp__node_repl__js`、`mcp__artifact_session__js` 不在 Codex 钩子的 matcher 里；第 1 批子代理只读，所以只记为风险。
 - **校验者权限。** Codex 优先使用隔离历史的只读校验者。需要单独启动 `codex exec` 时，Windows 上的只读沙箱效果仍需在目标环境核验。

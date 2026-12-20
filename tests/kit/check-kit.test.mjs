@@ -188,6 +188,9 @@ test('deployed home: no FAIL, strict exit 0, every config, copy, hook, pushurl a
   }
   for (const s of ['copies', 'hooks', 'pushurl', 'rules']) assert.ok(json.rows.some((r) => r.section === s), `no ${s} rows`);
   assert.match(row(json.rows, 'claude.deny.readonly').detail, /1 Edit rule/);
+  // AS3-429: no row asks for a Read rule; the folder the local config still lists has none left.
+  assert.deepEqual(json.rows.filter((r) => r.id === 'claude.deny.customer'), []);
+  assert.equal(row(json.rows, 'claude.rules.customer').detail, 'none left for the 1 folder(s) still listed under customer_data_dirs (a retired key of the local config)');
   assert.match(row(json.rows, 'claude.rules.outbound').detail, /^none: no deny rule stops the outbound tools \(Gmail, Drive sharing, calendar invites\); the contract lets agents send only what the user said to send$/);
   assert.match(row(json.rows, 'claude.hook.paths').detail, /3 kit hook entries/);
   assert.equal(row(json.rows, 'version.project-manager').status, 'WARN', 'a synthetic build is not 1.5.1');
@@ -214,7 +217,7 @@ test('home before a deploy: the gaps are FAIL with a fix each; strict exit 1, --
   const before = treeHash(sb.root);
   const { json } = report(sb, { status: 1 });
   assert.deepEqual(failIds(json.rows), [
-    'claude.deny.customer', 'claude.deny.readonly',
+    'claude.deny.readonly',
     'claude.env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS', 'claude.hook.PreToolUse.guard.mjs', 'claude.hook.SessionStart.session-start.mjs',
     'claude.hook.paths', 'claude.subagentPromptCacheTtl', 'claude.worktree.baseRef',
     'codex.agents.default_subagent_reasoning_effort', 'codex.desktop.followUpQueueMode', 'codex.hooks', 'codex.model_reasoning_effort',
@@ -239,6 +242,9 @@ test('home before a deploy: the gaps are FAIL with a fix each; strict exit 1, --
   assert.match(row(json.rows, 'claude.rules.outbound').detail, /^1 still there: mcp__claude_ai_Gmail__send_message: these tools stay blocked, also for what the user said to send /);
   assert.match(row(json.rows, 'claude.rules.outbound').fix, /re-run deploy-kit/);
   assert.deepEqual(json.rows.filter((r) => r.id === 'claude.deny.mcp' || r.id === 'claude.deny.kit'), [], 'the fragment holds no deny rule');
+  // AS3-429: a missing Read rule for a customer-data folder is no finding, and this local config has no
+  // customer_data_dirs, so there is no row about old Read rules either.
+  assert.deepEqual(json.rows.filter((r) => /customer/.test(r.id)), []);
   // An env value in settings is not printed, only that it differs.
   assert.doesNotMatch(row(json.rows, 'claude.env.CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS').detail, /"2"/);
   assert.match(row(json.rows, 'codex.agents.default_subagent_reasoning_effort').fix, /delete default_subagent_reasoning_effort/);
@@ -266,6 +272,27 @@ test('home before a deploy: the gaps are FAIL with a fix each; strict exit 1, --
   assert.equal(text.status, 0, text.stderr);
   assert.match(text.stdout, /FAIL {2}Claude worktree\.baseRef/);
   assert.match(text.stdout, /fix: re-run deploy-kit/);
+  assert.deepEqual(treeHash(sb.root), before);
+});
+
+test('a Read rule the kit used to write for a customer-data folder: a WARN with the deploy fix, other Read rules are not named (AS3-429)', () => {
+  const sb = sandbox('home-ok');
+  const file = path.join(sb.home, '.claude', 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const old = claudePathRule('Read', path.join(sb.projects, 'demo', 'customer-data'));
+  const own = claudePathRule('Read', path.join(sb.projects, 'demo', 'my-notes'));
+  settings.permissions.deny.push(old, own);
+  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+  const before = treeHash(sb.root);
+  // A WARN does not fail the strict run: the rule only keeps the Read tool out of a folder.
+  const { json } = report(sb, { status: 0 });
+  assert.deepEqual(failIds(json.rows), []);
+  const r = row(json.rows, 'claude.rules.customer');
+  assert.equal(r.status, 'WARN');
+  assert.equal(r.detail, `1 still there: ${old}: the Read tool stays blocked in these folders although the kit no longer protects them (Read 工具在这些目录里照旧被拦)`);
+  assert.match(r.fix, /re-run deploy-kit.*\(it takes them out\); delete them by hand otherwise$/);
+  assert.ok(!JSON.stringify(json.rows).includes(own), 'a Read rule for another folder is the owner\'s and is not reported');
+  assert.equal(row(json.rows, 'claude.deny.readonly').status, 'PASS');
   assert.deepEqual(treeHash(sb.root), before);
 });
 

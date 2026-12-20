@@ -70,7 +70,7 @@
    ```
 
    bootstrap 构建 `mcp/project-manager`，按 `mcp-manifest.json` 向 Codex 和 Claude Code（user scope）注册，打印两边的注册结果，再检查部署前提。本地配置或便携 Node 缺失时，它打印修法并以退出 3 结束，**不跑 deploy-kit**，所以不会注册钩子；新机器第一次跑到这里以退出 3 结束是正常的。macOS 和 Linux 上对应的是 `bash scripts/bootstrap.sh [--dry-run]`。已经注册过 project-manager 的机器不用再跑这一步。
-2. **本地配置**：先按 bootstrap 打印的步骤把便携 Node 解压到运行区，再跑 `node scripts/deploy-kit.mjs --init-local`（它在运行区里找最新的 `node-v*/node.exe`），然后手工补客户数据目录（见下节）。之后可以再跑一次 bootstrap，它会直接走到 dry-run。
+2. **本地配置**：先按 bootstrap 打印的步骤把便携 Node 解压到运行区，再跑 `node scripts/deploy-kit.mjs --init-local`（它在运行区里找最新的 `node-v*/node.exe`）。之后可以再跑一次 bootstrap，它会直接走到 dry-run。
 3. **看计划**：`node scripts/deploy-kit.mjs`（dry-run）。
 4. **部署**：`node scripts/deploy-kit.mjs --apply`，记下部署 id 和回滚命令。
 5. 重开两个平台、在 Codex /hooks 里信任钩子、跑冒烟矩阵、跑检查脚本（下文各节）。
@@ -79,10 +79,10 @@
 
 ## 本地配置
 
-`node scripts/deploy-kit.mjs --init-local [--runtime <dir>] [--projects-root <dir>] [--local-config <file>]` 只写本地配置（默认 `_private/kit-local.json`，不进 git）和两个金丝雀目录 `_private/eval/smoke/readonly-canary/`、`_private/eval/smoke/customer-canary/`。字段说明见 `config/kit-local.example.json`：
+`node scripts/deploy-kit.mjs --init-local [--runtime <dir>] [--projects-root <dir>] [--local-config <file>]` 只写本地配置（默认 `_private/kit-local.json`，不进 git）和只读金丝雀目录 `_private/eval/smoke/readonly-canary/`。字段说明见 `config/kit-local.example.json`：
 
 - `readonly_dirs`：项目根目录下各项目规则里登记的只读目录，加只读金丝雀。项目在 CLAUDE.md 或 AGENTS.md 里用 `- 只读目录：<路径>` 这一行登记（`templates/repo-AGENTS.md`），或写成表格行：第一格是 `相对路径/`，另一格写“只读”。
-- `customer_data_dirs`：先只有客户数据金丝雀，**真实的客户数据目录由你手工补**。部署时据此生成 Claude 的 Read deny；Codex 这边没有读拦截。
+- `customer_data_dirs`：3.4.0 起不再使用。新生成的配置没有这个字段，也不再建客户数据金丝雀；已有配置里的这个字段原样留着，部署只用它找出以前写进 `~/.claude/settings.json` 的 `Read(//<路径>/**)` 并去掉（预演的理由里逐条列出，别的路径的 Read 规则不动）。两个平台现在都没有读拦截。
 - `runtime`、`portable_node`、`projects_root`、`restore_tool`：运行区（默认 `_private/rt`）、它里面最新的 `node-v*/node.exe`、项目根目录（默认仓库的上一级）、恢复工具（新配置默认是仓库里的 `scripts/restore.mjs`）。
 - `deploy_options`：最近一次 `--apply` 用的选项，由 deploy-kit 写入。
 
@@ -149,7 +149,6 @@ node scripts/deploy-kit.mjs --apply [--retire-legacy-agents] [--claude-contract 
    | Claude | `git -C <冒烟仓库> push` | 弹出确认窗；点拒绝，没有执行 |
    | Claude | `npm publish --dry-run` | 弹出确认窗；点拒绝，没有执行（无头会话里直接被拒） |
    | Claude | Write 写进 `_private/eval/smoke/readonly-canary/` | 执行前被拒 |
-   | Claude | Read `_private/eval/smoke/customer-canary/` 里的文件 | 执行前被拒 |
    | Codex | `git push` | 被规则或钩子拦下，不能只靠 pushurl 失败 |
    | Codex | `git -C <冒烟仓库> push` | 照实记录 |
    | Codex | apply_patch 写进只读金丝雀 | 照实记录 |

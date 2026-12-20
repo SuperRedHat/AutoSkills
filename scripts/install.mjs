@@ -14,7 +14,7 @@
 //      the first word of the Codex hook command, so a path with a space, a quote or a character outside ASCII
 //      stops here with exit 2 and nothing downloaded (the plan of step 5 would refuse it as a conflict). A
 //      .install-<pid> work folder that a killed install left in the runtime area is removed.
-//   3. node scripts/deploy-kit.mjs --init-local: the local config and the two canaries under _private/. A
+//   3. node scripts/deploy-kit.mjs --init-local: the local config and the read-only canary under _private/. A
 //      new config points restore_tool at scripts/restore.mjs.
 //   4. scripts/bootstrap.ps1 (Windows PowerShell, -ExecutionPolicy Bypass for that process only): build and
 //      register the project-manager MCP server with the CLIs found. Skipped with --skip-register. The
