@@ -7,8 +7,8 @@
 //      exists or <runtime>/node-v24.22.2-win-x64/node.exe is there; otherwise the zip is downloaded from
 //      nodejs.org (or taken from --node-zip), its SHA-256 checked against the hash pinned below (the same as
 //      scripts/bootstrap.ps1) before anything is extracted, and unpacked with Windows' own tar.exe
-//      (Expand-Archive when tar fails). A mismatch deletes the download and stops with exit 1. A dropped
-//      connection or an HTTP 5xx answer is tried again (3 tries, 3 s and 8 s apart); the hash check is the same.
+//      (Expand-Archive when tar fails). A mismatch deletes the download and stops with exit 1. A network
+//      error or an HTTP 5xx answer is tried again (3 tries in all, 3 s and 8 s apart); the hash check is the same.
 //   3. node scripts/deploy-kit.mjs --init-local: the local config and the two canaries under _private/. A
 //      new config points restore_tool at scripts/restore.mjs.
 //   4. scripts/bootstrap.ps1 (Windows PowerShell, -ExecutionPolicy Bypass for that process only): build and
@@ -173,8 +173,9 @@ export const DOWNLOAD_RETRY_WAITS_MS = Object.freeze([3000, 8000]);
 const MANUAL_DOWNLOAD = `run this same command again first (a dropped connection usually works the second time); if it fails again, download ${PORTABLE_NODE.url} yourself (curl.exe -L -o <file> <url>, or a browser) and run this again with --node-zip <the file>; the SHA-256 check still applies`;
 
 /**
- * Fetch url into dest. A dropped connection and an HTTP 5xx answer are tried again after a pause; a 4xx answer
- * and a try that used up the whole time limit are not, because another try would not go better. The file is
+ * Fetch url into dest. A network error (a dropped connection, and also a name that does not resolve, a refused
+ * connection or a TLS failure, which fetch does not tell apart) and an HTTP 5xx answer are tried again after a
+ * pause; a 4xx answer and a try that used up the whole time limit are not. The file is
  * written only after the whole body has arrived, so a failed try leaves nothing behind. The caller checks the
  * hash: a retry cannot get around it.
  * @param {string} url

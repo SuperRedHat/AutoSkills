@@ -1005,8 +1005,12 @@ describe('a command that leaves a process holding its output', () => {
     try {
       const r = await l.run('hold', { timeoutMs: 2000 });
       // Where the whole tree is ended (Windows) the output closes by itself; elsewhere the process left behind holds it.
-      assert.deepEqual([r.exit_code, r.timed_out, r.error], [null, true, null]);
+      const rest = { ...r };
+      delete rest.ms;
+      delete rest.output_let_go;
+      assert.deepEqual(rest, { exit_code: null, timed_out: true, error: null }, 'no other key');
       if (WIN) assert.equal('output_let_go' in r, false);
+      else assert.ok(r.output_let_go === undefined || r.output_let_go === true);
       assert.ok(r.ms < 15000, `returned after ${r.ms} ms`);
       assert.match(fs.readFileSync(l.log, 'utf8'), /\n\[t\] ended after 2 s without finishing\n/);
       assert.equal(alive(pidsOf(l.pids)[1]), false, 'the shell was ended');
@@ -1038,7 +1042,7 @@ describe('a command that leaves a process holding its output', () => {
       assert.deepEqual(rec.commands.map((c) => [c.status, c.exit_code, c.output_let_go]), [['passed', 0, true], ['passed', 0, undefined]]);
       // The index says it on the line of the command, so a reader of the index alone knows the log is cut.
       const rows = p.index('bg').split('\n');
-      assert.match(rows[1], /^  1 \[exit 0\] [\d.]+ s  node leave\.mjs \.\.\/pids\.txt 0  -> \.autoskills\/runs\/bg\/a\/1\.log  \(a process it started still held the output: the log stops early\)$/);
+      assert.match(rows[1], /^  1 \[exit 0\] [\d.]+ s  node leave\.mjs \.\.\/pids\.txt 0  -> \.autoskills\/runs\/bg\/a\/1\.log  \(the output was let go before it closed: the log stops early and says why\)$/);
       assert.match(rows[2], /^  2 \[exit 0\] [\d.]+ s  node trace\.mjs after  -> \.autoskills\/runs\/bg\/a\/2\.log$/);
       assert.ok(rec.commands[0].ms < 15000, `command 1 took ${rec.commands[0].ms} ms`);
       assert.match(fs.readFileSync(path.join(p.taskDir('bg'), 'a', '1.log'), 'utf8'), /\n\[verify\] exit 0\n\[verify\] a process the command started still held its output 2000 ms after the shell ended; the log stops here\n$/);

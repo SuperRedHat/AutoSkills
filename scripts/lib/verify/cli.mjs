@@ -258,7 +258,7 @@ function outcome(c, timeoutMin) {
 function commandLines(n, c, timeoutMin) {
   const rows = linesOf(c.command);
   const shown = rows.length > 1 ? `(a command of ${rows.length} lines, written out below)` : c.command;
-  const head = `  ${n} ${outcome(c, timeoutMin)}${c.status === 'not_run' ? '' : ` ${seconds(c.ms)}`}  ${shown}${c.log ? `  -> ${c.log}` : ''}${c.output_let_go ? '  (a process it started still held the output: the log stops early)' : ''}`;
+  const head = `  ${n} ${outcome(c, timeoutMin)}${c.status === 'not_run' ? '' : ` ${seconds(c.ms)}`}  ${shown}${c.log ? `  -> ${c.log}` : ''}${c.output_let_go ? '  (the output was let go before it closed: the log stops early and says why)' : ''}`;
   return rows.length > 1 ? [head, ...rows.map((row) => `    | ${row}`)] : [head];
 }
 

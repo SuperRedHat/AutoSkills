@@ -22,8 +22,9 @@
 //   own files are there. The commands stay in the repository (ADR-009 F2), so this line is how a session learns
 //   where they are; the skills say what to do without it. No config, no kit_repo, a path with a quote, a line
 //   break or the like, a path with a backslash or a \\?\ device path (deploy writes forward slashes; the line
-//   could not show such a path as it was checked), a checkout without the commands: no line. A path without a
-//   drive letter is read on the drive of the session's folder.
+//   could not show such a path as it was checked), a checkout without the commands: no line. On Windows a path
+//   without a drive letter gets no line either, a share (//server/share) apart: the check here reads it on the
+//   drive of the session's folder, Git Bash below its own install folder.
 //   Any other source (clear) prints nothing. The session id is printed only when it looks like an id
 //   (letters, digits and . _ : -, at most 128 characters); otherwise it reads 未知, so the input cannot
 //   put free text into the context.
@@ -68,9 +69,11 @@ const isFile = (file) => { try { return fs.statSync(file).isFile(); } catch { re
  * path as the config has it (a slash at its end dropped). Null unless every file of KIT_FILES is there. Never throws.
  * @param {object|null} config the loaded local config
  * @param {(file: string) => boolean} [exists] the file check (the selftest replaces it)
+ * @param {string} [platform] where the line will be run (main passes process.platform); without it no rule of
+ *   one platform applies, so the samples read the same on every machine
  * @returns {string|null}
  */
-export function kitCommandOf(config, exists = isFile) {
+export function kitCommandOf(config, exists = isFile, platform = undefined) {
   try {
     const repo = config?.kit_repo;
     if (typeof repo !== 'string' || !KIT_PATH_RE.test(repo) || !path.isAbsolute(repo)) return null;
@@ -79,6 +82,9 @@ export function kitCommandOf(config, exists = isFile) {
     // Deploy writes forward slashes only (slash() in scripts/lib/kit-targets.mjs). bash reads \\ inside double
     // quotes as \, so a path with a backslash, and a device path (//?/, //./), cannot be printed as it is checked.
     if (repo.includes('\\') || /^\/\/[?.]\//.test(repo)) return null;
+    // On Windows a path without a drive letter is not one folder: the check below reads it on the drive of the
+    // session's folder, Git Bash (where the line is run) below its own install folder. A share is passed on as it is.
+    if (platform === 'win32' && !/^(?:[A-Za-z]:\/|\/\/[^/])/.test(repo)) return null;
     if (!KIT_FILES.every((file) => exists(path.join(repo, ...file)))) return null;
     return `node "${repo.replace(/[\\/]+$/, '')}/${KIT_ENTRY.join('/')}"`;
   } catch {
@@ -133,6 +139,13 @@ export const SELFTEST = [
   [{ session_id: 'selftest-5', source: 'clear' }, 'skip', null],
   [null, 'error', '会话 id：未知'],
 ];
+// The kit line on Windows (the platform passed as win32): [kit_repo, the command line or null]. Only paths that are
+// absolute on every platform, so the samples give the same result everywhere; the tests add this repository's path.
+export const KIT_WINDOWS_SELFTEST = [
+  ['//server/share/kit', 'node "//server/share/kit/scripts/autoskills.mjs"'],
+  ['/opt/kit', null],
+  ['/opt/my kit/', null],
+];
 // Samples for the kit line: [local config, the script is there, the command line or null]. /opt/kit is absolute on
 // every platform, so the samples give the same result everywhere.
 export const KIT_SELFTEST = [
@@ -182,7 +195,14 @@ function selftest() {
       console.log(`session-start selftest: FAIL kit line for ${JSON.stringify(config)}: expected ${expected}, got ${line}`);
     }
   }
-  const total = SELFTEST.length + KIT_SELFTEST.length;
+  for (const [repo, expected] of KIT_WINDOWS_SELFTEST) {
+    const line = kitCommandOf({ kit_repo: repo }, () => true, 'win32');
+    if (line !== expected) {
+      failed++;
+      console.log(`session-start selftest: FAIL kit line on Windows for ${JSON.stringify(repo)}: expected ${expected}, got ${line}`);
+    }
+  }
+  const total = SELFTEST.length + KIT_SELFTEST.length + KIT_WINDOWS_SELFTEST.length;
   console.log(failed ? `session-start selftest: ${failed} of ${total} failed` : `session-start selftest: ok (${total} samples)`);
   return failed ? 1 : 0;
 }
@@ -217,7 +237,7 @@ function main(argv) {
     process.stderr.write('AutoSkills SessionStart 钩子：输入不是 JSON 对象，提示照常输出，会话 id 记为未知。\n');
   }
   const platform = opts.platform ?? (input ? detectPlatform(input) : 'unknown');
-  const r = decideSession(input, kitCommandOf(config));
+  const r = decideSession(input, kitCommandOf(config, isFile, process.platform));
   writeHeartbeat(config, { ts: new Date().toISOString(), platform, event: 'SessionStart', decision: r.decision }, HOOK_NAME);
   if (r.context !== undefined) {
     const out = `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: r.context } })}\n`;

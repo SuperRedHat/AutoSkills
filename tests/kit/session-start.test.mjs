@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { decideSession, hintText, kitCommandOf, sessionIdOf, SELFTEST, KIT_SELFTEST } from '../../hooks/session-start.mjs';
+import { decideSession, hintText, kitCommandOf, sessionIdOf, SELFTEST, KIT_SELFTEST, KIT_WINDOWS_SELFTEST } from '../../hooks/session-start.mjs';
 import { COMMANDS } from '../../scripts/autoskills.mjs';
 import { slash } from '../../scripts/lib/kit-targets.mjs';
 
@@ -189,7 +189,7 @@ describe('heartbeat, config and options', () => {
     const cwd = tempDir();
     const r = spawnSync(process.execPath, [HOOK, '--selftest', '--config', rt.config], { cwd, encoding: 'utf8', input: '' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, new RegExp(`^session-start selftest: ok \\(${SELFTEST.length + KIT_SELFTEST.length} samples\\)\\r?\\n$`));
+    assert.match(r.stdout, new RegExp(`^session-start selftest: ok \\(${SELFTEST.length + KIT_SELFTEST.length + KIT_WINDOWS_SELFTEST.length} samples\\)\\r?\\n$`));
     assert.ok(KIT_SELFTEST.some(([, there, line]) => there && line) && KIT_SELFTEST.some(([, , line]) => line === null), 'samples with and without the kit line');
     assert.deepEqual(listFiles(rt.root), before);
     assert.deepEqual(listFiles(cwd), []);
@@ -331,6 +331,19 @@ describe('the kit command line', () => {
     assert.equal(kitCommandOf({ kit_repo: '//server/share/kit' }, (file) => { asked.push(file); return true; }), 'node "//server/share/kit/scripts/autoskills.mjs"');
     // The file that is checked is the file the line names (path.join keeps one leading slash on POSIX).
     assert.equal(asked[0].split(path.sep).join('/').replace(/^\/+/, '//'), '//server/share/kit/scripts/autoskills.mjs');
+  });
+
+  test('kitCommandOf on Windows: no line for a path without a drive letter; a share and the form deploy writes still get one', () => {
+    // The check reads /opt/kit on the drive of the session's folder, Git Bash below its own install folder: the line
+    // would name another folder than the one that was checked.
+    for (const [repo, expected] of KIT_WINDOWS_SELFTEST) assert.equal(kitCommandOf({ kit_repo: repo }, () => true, 'win32'), expected, repo);
+    assert.ok(KIT_WINDOWS_SELFTEST.some(([, line]) => line) && KIT_WINDOWS_SELFTEST.some(([, line]) => line === null));
+    assert.equal(kitCommandOf({ kit_repo: '/opt/kit' }, () => true, 'win32'), null);
+    assert.equal(kitCommandOf({ kit_repo: '/opt/kit' }, () => true, 'linux'), 'node "/opt/kit/scripts/autoskills.mjs"');
+    assert.equal(kitCommandOf({ kit_repo: '/opt/kit' }, () => true), 'node "/opt/kit/scripts/autoskills.mjs"', 'no platform given: no rule of one platform');
+    // What deploy writes for this repository, on the platform the tests run on, with the real file check.
+    assert.equal(kitCommandOf({ kit_repo: slash(REPO) }, undefined, process.platform), `node "${slash(REPO)}/scripts/autoskills.mjs"`);
+    if (process.platform === 'win32') assert.match(slash(REPO), /^[A-Za-z]:\//, 'a drive letter and forward slashes');
   });
 });
 
