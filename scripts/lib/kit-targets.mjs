@@ -436,8 +436,8 @@ function mergeHooks(cur, kitHooks) {
  * for gh writes, gh api write methods and npm publish (AS3-385, owner decision 2026-11-21). The guard
  * still sees every one of these commands. Each list holds the rule bodies; every body was written once for
  * Bash and once for PowerShell. Then the seven outbound MCP tool rules (AS3-389, owner decision 2026-11-23:
- * agents may send outward without asking); they are tool names, written as they are, and no hook asks
- * about them instead.
+ * no deny rule for sending outward; what may be sent is the contract's business, since AS3-428 only what the
+ * user said to send); they are tool names, written as they are, and no hook asks about them instead.
  */
 export const RETIRED_PUSH_DENY = Object.freeze(['git push *', 'git -C * push', 'git -C * push *', 'git -c * push', 'git -c * push *']);
 export const RETIRED_PUBLISH_DENY = Object.freeze([
@@ -641,7 +641,7 @@ export function desiredFiles(roots, { claudeContract = DEFAULT_OPTIONS.claude_co
         group: 'settings', mode: 'merge', source: settingsSrc,
         reason: 'kit settings, deny rules (read-only and customer-data folders from the local config) and hooks; other keys and rules stay'
           + (shell.length ? `; takes out ${shell.length} retired push and publish deny rule(s), the guard asks the owner instead: ${shell.join(', ')}` : '')
-          + (outbound.length ? `; takes out ${outbound.length} retired outbound MCP deny rule(s), agents may send outward: ${outbound.join(', ')}` : ''),
+          + (outbound.length ? `; takes out ${outbound.length} retired outbound MCP deny rule(s), the contract decides what is sent: ${outbound.join(', ')}` : ''),
       });
     } catch (e) {
       if (!(e instanceof MergeError)) throw e;

@@ -188,7 +188,7 @@ test('deployed home: no FAIL, strict exit 0, every config, copy, hook, pushurl a
   }
   for (const s of ['copies', 'hooks', 'pushurl', 'rules']) assert.ok(json.rows.some((r) => r.section === s), `no ${s} rows`);
   assert.match(row(json.rows, 'claude.deny.readonly').detail, /1 Edit rule/);
-  assert.match(row(json.rows, 'claude.rules.outbound').detail, /^none: agents may send outward/);
+  assert.match(row(json.rows, 'claude.rules.outbound').detail, /^none: no deny rule stops the outbound tools \(Gmail, Drive sharing, calendar invites\); the contract lets agents send only what the user said to send$/);
   assert.match(row(json.rows, 'claude.hook.paths').detail, /3 kit hook entries/);
   assert.equal(row(json.rows, 'version.project-manager').status, 'WARN', 'a synthetic build is not 1.5.1');
   assert.match(row(json.rows, 'contract').detail, /claude_contract import/);
@@ -236,7 +236,7 @@ test('home before a deploy: the gaps are FAIL with a fix each; strict exit 1, --
   assert.match(row(json.rows, 'claude.rules.push').fix, /re-run deploy-kit/);
   // It also holds one of the outbound MCP deny rules the kit wrote before AS3-389: a WARN, not a FAIL.
   assert.equal(row(json.rows, 'claude.rules.outbound').status, 'WARN');
-  assert.match(row(json.rows, 'claude.rules.outbound').detail, /^1 still there: mcp__claude_ai_Gmail__send_message: /);
+  assert.match(row(json.rows, 'claude.rules.outbound').detail, /^1 still there: mcp__claude_ai_Gmail__send_message: these tools stay blocked, also for what the user said to send /);
   assert.match(row(json.rows, 'claude.rules.outbound').fix, /re-run deploy-kit/);
   assert.deepEqual(json.rows.filter((r) => r.id === 'claude.deny.mcp' || r.id === 'claude.deny.kit'), [], 'the fragment holds no deny rule');
   // An env value in settings is not printed, only that it differs.

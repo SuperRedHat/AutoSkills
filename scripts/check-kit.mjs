@@ -439,7 +439,7 @@ function claudeChecks(ctx, sec, { managed }) {
   }
 
   // Deny rules: the fragment holds none since AS3-389 (no Bash or PowerShell rule since AS3-385, the guard
-  // asks the owner instead; no outbound MCP rule since the owner let agents send outward, 2026-11-23). What
+  // asks the owner instead; no outbound MCP rule since AS3-389, 2026-11-23: what may be sent is the contract's business). What
   // is checked are the folder rules deploy-kit generates from the local config.
   const have = new Set(Array.isArray(settings.permissions?.deny) ? settings.permissions.deny : []);
   const kitDeny = fragment.permissions?.deny ?? [];
@@ -451,8 +451,8 @@ function claudeChecks(ctx, sec, { managed }) {
   // The outbound MCP rules the kit wrote before AS3-389 still stop those tools until a deploy takes them out.
   const oldOutbound = RETIRED_OUTBOUND_DENY.filter((r) => have.has(r));
   const outboundItem = 'Claude deny rules for outbound MCP tools the kit used to write';
-  if (oldOutbound.length) sec.warn('claude.rules.outbound', outboundItem, `${oldOutbound.length} still there: ${listSome(oldOutbound)}: these tools stay blocked although the contract lets agents send outward (这些工具照旧被拦)`, `${deployFix(ctx)} (it takes them out); delete them by hand otherwise`);
-  else sec.pass('claude.rules.outbound', outboundItem, 'none: agents may send outward (Gmail, Drive sharing, calendar invites)');
+  if (oldOutbound.length) sec.warn('claude.rules.outbound', outboundItem, `${oldOutbound.length} still there: ${listSome(oldOutbound)}: these tools stay blocked, also for what the user said to send (这些工具照旧被拦，用户说过要发的也发不了)`, `${deployFix(ctx)} (it takes them out); delete them by hand otherwise`);
+  else sec.pass('claude.rules.outbound', outboundItem, 'none: no deny rule stops the outbound tools (Gmail, Drive sharing, calendar invites); the contract lets agents send only what the user said to send');
   // Rules that name git push (AS3-379), gh or npm publish (AS3-385) decide before the guard can ask: a deny
   // rule means the dialog never appears (the call is refused, which is safe but not what the owner asked
   // for); what an allow rule does to the guard's ask has not been measured, so it is reported too.

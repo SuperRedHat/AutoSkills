@@ -71,7 +71,7 @@ const DENY_SAMPLES = {
 
 /**
  * The outbound MCP tools the fragment denied until AS3-389 (claude.ai connector tools are
- * mcp__claude_ai_<server>__<tool>). Since the owner let agents send outward (2026-11-23) the fragment holds
+ * mcp__claude_ai_<server>__<tool>). Since AS3-389 (owner decision 2026-11-23) the fragment holds
  * none of them and deploy takes them out of the user's settings.
  */
 const OUTBOUND_MCP = [
@@ -215,7 +215,7 @@ describe('Claude settings fragment', () => {
     assert.ok(!denied(RETIRED_CLAUDE_DENY, 'Bash', 'GH PR create --fill'));
   });
 
-  test('outbound MCP tools have no deny rule (AS3-389: agents may send outward)', () => {
+  test('outbound MCP tools have no deny rule (AS3-389: the contract, not a deny rule, decides what is sent)', () => {
     for (const t of OUTBOUND_MCP) assert.ok(!deny.includes(t), `still denied: ${t}`);
     assert.deepEqual(deny.filter((r) => r.startsWith('mcp__')), [], 'no MCP deny rule in the fragment');
   });
