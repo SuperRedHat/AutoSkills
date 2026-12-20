@@ -586,6 +586,11 @@ describe('rule 1, PowerShell form', () => {
     assert.throws(() => decide(claudeInput('PowerShell', 'git push; pwsh -cwa "Write-Output it\'s"'), 'claude'), /单引号没有结束/);
     // The same for a command given as words.
     assert.throws(() => decide(codexInput(['pwsh', '-cwa', "Write-Output it's"]), 'codex'), /单引号没有结束/);
+    // Typographic quotes are ordinary characters to the guard (a known gap), so a straight quote inside them is a
+    // lone quote: PowerShell 7.7.1 runs this text (probe L), the guard cannot read it. The same text after
+    // -Command was blocked this way before AS3-423.
+    assert.throws(() => decide(claudeInput('PowerShell', "pwsh -cwa 'Write-Output \u201cit''s\u201d'"), 'claude'), /单引号没有结束/);
+    assert.throws(() => decide(claudeInput('PowerShell', "pwsh -Command 'Write-Output \u201cit''s\u201d'"), 'claude'), /单引号没有结束/);
     // What one dialect could not read does not count against the other: Bash reads \' as a quote character, so
     // the -cwa text is a lone quote there; PowerShell reads the two as one quoted blank, and that reading parses.
     assert.equal(codexDecision("pwsh -cwa \\' \\'"), 'allow');
@@ -1173,7 +1178,7 @@ describe('known gaps (ADR-006 §4 residual risks, allowed on purpose)', () => {
       // pwsh -CommandWithArgs: the words after the text reach the command through param() or a variable, at run time.
       "pwsh -cwa 'param($a) git $a' push",
       "pwsh -cwa '$x = $args; git $x' push",
-      // The same with $args inside a subexpression, in parentheses or with a range (probe K: each ran git).
+      // The same with $args inside a subexpression, in parentheses or with a range (probes K and L: each ran git).
       "pwsh -cwa 'git $($args)' push",
       "pwsh -cwa 'git ($args)' push",
       "pwsh -cwa 'git $args[0..1]' push origin",
