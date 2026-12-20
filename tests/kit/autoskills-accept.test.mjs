@@ -250,7 +250,7 @@ describe('options', () => {
     }
     assert.equal(fs.readFileSync(ledger, 'utf8'), before);
   });
-  test('--out is judged by where the path really leads: a junction into the ledger folder, another spelling, a ..name file', async () => {
+  test('--out is judged by where the path really leads: a junction into the ledger folder, another spelling, a ..name file', async (t) => {
     const dir = project([W('A')]);
     const ledger = path.join(stateDir(dir), 'tasks.json');
     const before = fs.readFileSync(ledger, 'utf8');
@@ -261,7 +261,12 @@ describe('options', () => {
     // A junction (a directory link that needs no privilege on Windows) or a symlink that leads into the ledger folder.
     const link = path.join(dir, 'elsewhere');
     let linked = true;
-    try { fs.symlinkSync(stateDir(dir), link, 'junction'); } catch { linked = false; }
+    try {
+      fs.symlinkSync(stateDir(dir), link, 'junction');
+    } catch (e) {
+      linked = false;
+      t.diagnostic(`no junction or symlink could be made here (${e.code}): the part with a link into the ledger folder did not run`);
+    }
     if (linked) {
       const r = await run([dir, '--out', path.join(link, 'tasks.json')]);
       assert.equal(r.code, 2);

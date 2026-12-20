@@ -11,14 +11,16 @@
 // header and ADR-006 together:
 //   - a push written into a script file and then run: bash push.sh, ./push.ps1, pwsh -File push.ps1;
 //   - Invoke-Expression / iex with the command as a string;
-//   - powershell -EncodedCommand <base64>;
+//   - powershell -EncodedCommand <base64>, and pwsh -CommandWithArgs (-cwa), which PowerShell 7 runs;
 //   - commands built at run time: $g = 'git'; & $g push, git $(echo push), eval "$cmd" and eval "$(make-cmd)"
 //     (eval of text that is written out is read), aliases defined outside the command (git config alias.p push,
 //     then git p);
 //   - programs that start another program and are not among the guard's wrappers: stdbuf, setsid, script -c,
 //     busybox sh -c, cmd /c call;
-//   - typographic quotes in PowerShell text (U+2018, U+2019, U+201A, U+201C, U+201D, U+201E), which Windows
-//     PowerShell 5.1 reads as quote characters and the guard as ordinary ones;
+//   - typographic quotes in PowerShell text (U+2018, U+2019, U+201A, U+201B, U+201C, U+201D, U+201E), which
+//     Windows PowerShell 5.1 and PowerShell 7 read as quote characters and the guard as ordinary ones;
+//   - typographic dashes (U+2013, U+2014, U+2015) where a PowerShell parameter starts: both versions take
+//     them for "-", the guard does not, so powershell <en dash>Command "git push" is not read;
 //   - $( ) and backtick substitutions inside an unquoted bash here-doc (<<EOF), and $( ) inside a
 //     PowerShell @"..."@ here-string (a backtick there is only PowerShell's escape character): the shell
 //     runs them, the guard reads the body as data (pushurl = no_push is the backstop);
@@ -433,6 +435,25 @@ describe('rule 1, PowerShell form', () => {
       'git\u1680push',
       'cmd //c git push',
     ], PUSH);
+  });
+
+  test('the spellings only PowerShell 7 has are read as it parses them: && and ||, a trailing &, ?: and ??', () => {
+    // Parsed with PowerShell 7.7.1 (AS3-420): each of these holds the command git push. Windows PowerShell 5.1
+    // reports a parse error for them and runs nothing; reading them as a push there costs one question.
+    expectAll((c) => pushDecision('PowerShell', c), [
+      'git status && git push',
+      'git status || git push',
+      'git status&&git push',
+      'git push &',
+      'git status & git push',
+      '$true ? (git push) : (git status)',
+      '$null ?? (git push)',
+      '$x ??= (git push)',
+      '(git status) && (git push)',
+      '& git status && & git push',
+      'pwsh -NoProfile -Command "git status && git push"',
+    ], PUSH);
+    expectAll((c) => decision('PowerShell', c), ['git status && git diff --stat', '$true ? (git status) : (git log -1)', 'git fetch &'], 'allow');
   });
 
   test('gh writes, gh api writes and npm publish: asked, and denied without a dialog', () => {
@@ -921,14 +942,27 @@ describe('known gaps (ADR-006 §4 residual risks, allowed on purpose)', () => {
       `powershell -EncodedCommand ${encoded}`,
       "$g = 'git'; & $g push",
       'git p',
-      // Windows PowerShell 5.1 reads typographic quotes as quotes; the guard reads them as ordinary characters.
+      // Windows PowerShell 5.1 and PowerShell 7 read typographic quotes as quotes; the guard reads them as ordinary characters.
       'git \u2018push\u2019',
       'git \u201cpush\u201d origin main',
       '& \u2018git\u2019 push',
+      'git \u201bpush\u2019',
+      'git \u201apush\u2019',
+      'git \u201epush\u201d',
+      // PowerShell 7 runs the text after -CommandWithArgs (-cwa); the guard does not know the parameter.
+      'pwsh -CommandWithArgs "git push"',
+      'pwsh -NoProfile -cwa "git push" one two',
+      // Both PowerShell versions take an en dash, an em dash and a horizontal bar for the "-" of a parameter.
+      'powershell \u2013Command "git push"',
+      'pwsh \u2014Command "git push"',
+      'powershell \u2015Command "git push"',
+      'Start-Process \u2013FilePath git \u2013ArgumentList push',
       'cmd /c "call git push"',
     ], 'allow');
     // Programs that start another program and are not among the wrappers the guard knows.
     expectAll((c) => decision('Bash', c), ['stdbuf -oL git push', 'setsid git push', 'busybox sh -c "git push"', 'script -qc "git push" /dev/null', 'cmd //c "call git push"'], 'allow');
+    // The same PowerShell spellings handed over from Bash.
+    expectAll((c) => decision('Bash', c), ['pwsh -CommandWithArgs "git push"', 'pwsh -cwa "git push"', 'powershell \u2013Command "git push"', 'pwsh \u2013c "git push"'], 'allow');
   });
 
   test('substitutions in unquoted here-doc and @"..."@ here-string bodies are not seen', () => {

@@ -278,10 +278,12 @@ git push (git remote get-url origin) <分支>
 - **Codex 上守卫起不来时会放行**：便携 Node 不见、`guard.mjs` 加载出错或 shell 找不到命令时，守卫没有任何输出、退出码也不是 2，Codex 就放行（Claude 照样拦）。这是 Codex 上出错即拦截剩下的缺口，由检查脚本的命令行实测和守卫心跳发现。
 - **Codex 钩子需要信任。** 检查脚本会检查处理器和 `trusted_hash` 格式，并试跑已登记的命令。它不会重新计算信任哈希。更新后请在 `/hooks` 里核对，并查看实际调用产生的心跳。
 - **Codex 规则只挡简单命令**：`git -C`、`bash -lc` 或 `powershell -Command` 包裹的命令、用 `;` 串起来的复合命令都匹配不到，只剩钩子和 pushurl 兜底。
-- **间接执行能绕过守卫**：写进脚本文件再运行（`bash push.sh`、`./push.ps1`、`pwsh -File`）、Invoke-Expression、编码过的命令（`-EncodedCommand`），守卫都看不到原命令。
+- **间接执行能绕过守卫**：写进脚本文件再运行（`bash push.sh`、`./push.ps1`、`pwsh -File`）、Invoke-Expression、编码过的命令（`-EncodedCommand`），守卫都看不到原命令。PowerShell 7 的 `-CommandWithArgs`（`-cwa`）也一样：7.7.1 上实测它会执行后面的文本，守卫不认这个参数（Windows PowerShell 5.1 没有它）。
 - **运行时才拼出来的命令读不出**：程序名或子命令放在变量里（`$g push`、`& $git push`）、由命令替换产生（`git $(echo push)`）、内容只在运行时才有的 eval（`eval "$cmd"`；内容写明了的 eval 守卫会读）、在这条命令之外定义的 git 和 gh 别名。
 - **没登记的启动器后面的命令不读**：守卫会去掉 env、command、builtin、exec、nohup、winpty、time、sudo、nice、timeout、xargs 这些前缀，也会拆开 `bash -c`、`sh -c`、写明内容的 eval、`powershell -Command`、`cmd /c` 和 Start-Process。别的能再起一个程序的命令（`stdbuf`、`setsid`、`script -c`、`busybox sh -c`、`cmd /c call` 之类）后面跟的命令不读。
 - **PowerShell 里的弯引号不当引号读**：PowerShell 把 U+2018、U+2019、U+201A、U+201B 和 U+201C、U+201D、U+201E 当引号（Windows PowerShell 5.1 和 PowerShell 7.7.1 上逐个字符看过分词结果，两边相同），用弯引号把 git 和 push 包起来在那里照样是推送；守卫把这些字符当普通字符。
+- **PowerShell 里的长横线也算参数前缀**：两个版本都把 U+2013、U+2014、U+2015 当成参数开头的 `-`。实测用长横线写的 `powershell –Command "…"` 照样执行后面的命令；`Start-Process –FilePath git …` 这种写法，分词结果里长横线开头的也是参数（只看了分词，没有执行）。守卫只认 `-` 和 `/`，这样写的命令读不出。
+- **PowerShell 7 只量了解析**：用免安装的 7.7.1 重跑了守卫的解析探针。断词的空白字符和 Windows PowerShell 5.1 完全一样（整个基本多文种平面逐个码位对过，都是守卫认的那 19 个）；7 才有的 `&&`、`||`、结尾的 `&`、`?:`、`??` 守卫都读得出。没有在拿 PowerShell 7 当 shell 的会话里跑过守卫：开发用的这台电脑 PATH 上没有 `pwsh`。
 - **经 shell 命令写只读目录拦不住**：规则 2 只看 Edit、Write 这类写工具和 apply_patch 的补丁。用 Bash 或 PowerShell 命令往只读目录里写，或用 shell 的 here-doc 把补丁喂给 apply_patch，守卫看不到。
 - **here-doc 和 here-string 的正文不检查**：未加引号的 bash here-doc 和 PowerShell 的 `@"..."@` 里，命令替换照样会执行，守卫看不到；真正挡推送的是 `pushurl = no_push`。
 - **Codex 这边没有读拦截**：客户数据目录的 Read 只靠 Claude 的 deny 规则。
@@ -289,6 +291,8 @@ git push (git remote get-url origin) <分支>
 - **Codex 里有守卫看不到的写入工具**：`mcp__node_repl__js`、`mcp__artifact_session__js` 不在 Codex 钩子的 matcher 里；第 1 批子代理只读，所以只记为风险。
 - **校验者权限。** Codex 优先使用隔离历史的只读校验者。需要单独启动 `codex exec` 时，Windows 上的只读沙箱效果仍需在目标环境核验。
 - **验收原话的记录只能事后核对，不是身份证明**：同一账户下代理也能写这份记录。
+- **符号链接只测了一部分**：守卫按真实路径比较，junction 和 Windows 自带的一个目录符号链接（`All Users`）上实测两个方向都能拦。开发用的这台电脑建不了符号链接（没开开发者模式），所以文件符号链接没测过，`verify` 遇到链接的那条路只用替身测过，测试输出里会说明走的是替身。
+- **别的系统没测过**：`tests/kit` 里要 Windows 的 shell、路径写法或安装流程的用例在别的系统上按设计跳过，其余用例也没有在 macOS 或 Linux 上跑过。
 - **测量是冒烟级**：基线和第 1 批每组各跑 1 次；长跑驱动的真实试跑也只跑了 1 次（[docs/finish-trial.md](docs/finish-trial.md)）。
 
 ---
