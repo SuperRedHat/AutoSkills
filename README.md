@@ -58,7 +58,7 @@ node scripts/install.mjs --dry-run
 ## 前提
 
 - **系统**：原生 Windows。套件只在 Windows 上部署和测过；钩子的命令行和便携 Node 都按 Windows 写。macOS 和 Linux 上只有 `scripts/bootstrap.sh`（构建和注册 project-manager），套件的其余部分没有在那里跑过。
-- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和发布确认窗只在 Claude Code 上有。
+- **平台**：Claude Code，或 Codex，或两个都装。长跑驱动、验收包和发布的确认窗只在 Claude Code 上有；推送两个平台都能做，确认的方式不同，见[怎么推送和发布](#怎么推送和发布)。
 - **工具**：Git、Windows PowerShell、npm、系统 Node 20 以上（跑 project-manager 和仓库里的脚本）、Git for Windows 带的 Git Bash（跑 `tests/kit`）。钩子用的是放在运行区里的便携 Node 24.22.2，和系统 Node 分开：安装器 `scripts/install.mjs` 自动下载它，按仓库里写死的 SHA-256 校验后才解压（[INSTALL.md](INSTALL.md)）。
 - **一个 Windows 账户**：护栏只防误操作，不做隔离（见[残余风险](#残余风险)）。
 
@@ -171,7 +171,7 @@ Claude Code 里用 `/<技能名>`，Codex 里用 `$<技能名>`，也可以直�
 同一个 Windows 账户下，护栏只防误操作，不承诺隔离（见[残余风险](#残余风险)）。
 
 - **守卫钩子** `hooks/guard.mjs`（PreToolUse，两个平台共用）：
-  1. 推送和发布：git push 的各种写法、gh 的写操作（repo、release、pr、workflow 里读以外的子命令）、带写方法的 gh api、npm publish。Claude 上六种权限模式（default、acceptEdits、plan、跳过权限 bypassPermissions、自动模式 auto、dontAsk）守卫都回“询问”，由 Claude Code 弹出确认窗，你点同意才执行（开着窗口时只有跳过权限的模式有人看过弹窗；dontAsk 按它的设计多半会把要问的调用直接拒掉）；读不出模式时、长跑驱动起的会话里、Codex 上，照旧拒绝。删仓库、改可见性这类撤不回来的操作也在里面，窗里的命令请看清再点；
+  1. 推送和发布：git push 的各种写法、gh 的写操作（repo、release、pr、workflow 里读以外的子命令）、带写方法的 gh api、npm publish。Claude 上六种权限模式（default、acceptEdits、plan、跳过权限 bypassPermissions、自动模式 auto、dontAsk）守卫都回“询问”，由 Claude Code 弹出确认窗，你点同意才执行（开着窗口时只有跳过权限的模式有人看过弹窗；dontAsk 按它的设计多半会把要问的调用直接拒掉）；读不出模式时、长跑驱动起的会话里、Codex 上，照旧拒绝（Codex 上要推送不写这些命令，走专用入口，见[怎么推送和发布](#怎么推送和发布)）。删仓库、改可见性这类撤不回来的操作也在里面，窗里的命令请看清再点；
   2. 拦写进登记只读目录的 Edit、Write、NotebookEdit（Codex 是 apply_patch），按真实路径比较；
   3. 拦子代理（带 agent_id 的调用）调账本写工具和 `set_project_dir`；
   4. 在本仓库拦带 `-x` 或 `-X` 的 git clean（保护 `_private/` 里的运行区和部署备份）。
@@ -278,7 +278,11 @@ git push (git remote get-url origin) <分支>
 - **Codex 上守卫起不来时会放行**：便携 Node 不见、`guard.mjs` 加载出错或 shell 找不到命令时，守卫没有任何输出、退出码也不是 2，Codex 就放行（Claude 照样拦）。这是 Codex 上出错即拦截剩下的缺口，由检查脚本的命令行实测和守卫心跳发现。
 - **Codex 钩子需要信任。** 检查脚本会检查处理器和 `trusted_hash` 格式，并试跑已登记的命令。它不会重新计算信任哈希。更新后请在 `/hooks` 里核对，并查看实际调用产生的心跳。
 - **Codex 规则只挡简单命令**：`git -C`、`bash -lc` 或 `powershell -Command` 包裹的命令、用 `;` 串起来的复合命令都匹配不到，只剩钩子和 pushurl 兜底。
-- **间接执行能绕过守卫**：写进脚本文件再运行、Invoke-Expression、编码过的命令，守卫都看不到原命令。
+- **间接执行能绕过守卫**：写进脚本文件再运行（`bash push.sh`、`./push.ps1`、`pwsh -File`）、Invoke-Expression、编码过的命令（`-EncodedCommand`），守卫都看不到原命令。
+- **运行时才拼出来的命令读不出**：程序名或子命令放在变量里（`$g push`、`& $git push`）、由命令替换产生（`git $(echo push)`）、内容只在运行时才有的 eval（`eval "$cmd"`；内容写明了的 eval 守卫会读）、在这条命令之外定义的 git 和 gh 别名。
+- **没登记的启动器后面的命令不读**：守卫会去掉 env、command、builtin、exec、nohup、winpty、time、sudo、nice、timeout、xargs 这些前缀，也会拆开 `bash -c`、`sh -c`、写明内容的 eval、`powershell -Command`、`cmd /c` 和 Start-Process。别的能再起一个程序的命令（`stdbuf`、`setsid`、`script -c`、`busybox sh -c`、`cmd /c call` 之类）后面跟的命令不读。
+- **PowerShell 里的弯引号不当引号读**：PowerShell 把 U+2018、U+2019、U+201A、U+201B 和 U+201C、U+201D、U+201E 当引号（Windows PowerShell 5.1 和 PowerShell 7.7.1 上逐个字符看过分词结果，两边相同），用弯引号把 git 和 push 包起来在那里照样是推送；守卫把这些字符当普通字符。
+- **经 shell 命令写只读目录拦不住**：规则 2 只看 Edit、Write 这类写工具和 apply_patch 的补丁。用 Bash 或 PowerShell 命令往只读目录里写，或用 shell 的 here-doc 把补丁喂给 apply_patch，守卫看不到。
 - **here-doc 和 here-string 的正文不检查**：未加引号的 bash here-doc 和 PowerShell 的 `@"..."@` 里，命令替换照样会执行，守卫看不到；真正挡推送的是 `pushurl = no_push`。
 - **Codex 这边没有读拦截**：客户数据目录的 Read 只靠 Claude 的 deny 规则。
 - **子代理写账本的拦截依赖 agent_id**：哪个平台版本不带了，规则 3 就分不出子代理和主会话。

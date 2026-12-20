@@ -278,7 +278,10 @@ node scripts/deploy-kit.mjs --drill _private/eval/restore-drill [--claude-contra
 
 ## 怎么推送
 
-让代理推（只在 Claude Code 上）：在开着窗口的会话里说一句“把 <分支> 推上去”，代理从 origin 取地址、写完整地址推送，守卫弹出确认窗，你点同意才推。六种权限模式下守卫回的都是询问（自动模式和 dontAsk 是 2026-11-21 加的）。长跑驱动起的会话带着无人值守的标记，守卫直接拒绝；别的无头会话和 Codex 上推不了。量过什么、哪些模式没人看过，见 [push-consent-probe.md](push-consent-probe.md)。
+让代理推，两个平台各有一条路，都要你本人在确认窗里点同意：
+
+- **Claude Code**：在开着窗口的会话里说一句“把 <分支> 推上去”，代理从 origin 取地址、写完整地址推送，守卫弹出确认窗，你点同意才推。六种权限模式下守卫回的都是询问（自动模式和 dontAsk 是 2026-11-21 加的）。长跑驱动起的会话带着无人值守的标记，守卫直接拒绝；别的无头会话里没人能回答确认窗，推不了。量过什么、哪些模式没人看过，见 [push-consent-probe.md](push-consent-probe.md)。
+- **Codex**（Windows 上的交互式会话；v3.2.0 之后加的，部署 main 才有）：在仓库里说“把当前分支推到 GitHub”。代理不写 `git push`，改为运行随 project-next 技能部署的专用入口 `~/.agents/skills/project-next/github-push.mjs`。入口弹出一个独立的 Windows 确认窗，列出本地仓库、GitHub 地址、分支、完整提交号和所用 Git 的位置，你点“是”才把这个提交推到同名分支一次；点“否”、两分钟不答或等待期间目标有变，都不推。要求 `origin` 是 `https://github.com/…` 地址，并且你已经在这台电脑上自己登录过 GitHub。在 Codex 里直接写 `git push`（包括各种包裹写法）照旧被规则和守卫拦下，带无人值守标记的会话不能用这个入口，标签、强推和发布也不走它。条件、会停下的情况和仍要信任的东西见 [README](../README.md) 的“怎么推送和发布”一节。
 
 让代理发布（只在 Claude Code 上，2026-11-21 起）：gh 对仓库、版本、PR、workflow 的写操作（别的 gh 写操作守卫不认，不弹窗也不拦），带写方法的 gh api 和 npm publish 和推送一样，守卫回询问，你在确认窗里点同意才执行；带无人值守标记的会话、读不出权限模式和 Codex 上照旧拒绝。用户级设置里以前写进去的那 90 条 gh 和 npm publish 的 deny 规则，部署时连同 git push 的 10 条一起去掉，预演的理由里会逐条列出。
 
