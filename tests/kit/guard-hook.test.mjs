@@ -485,6 +485,9 @@ describe('rule 1, PowerShell form', () => {
         'pwsh "\u00a0-c" "git push"',
         'powershell /Command "git push"',
         'pwsh \u2013c "git push"',
+        // Asked once too often: Windows PowerShell 5.1 runs nothing after a doubled dash (probe J), and the doubled
+        // dash is dropped for both names.
+        'powershell \u2013\u2013Command "git push"',
         // The blanks dropped are the 25 characters String.Trim drops in both runtimes (probe K: every BMP code
         // point in each runtime, 29 candidates on the real command line).
         'pwsh "\u0085-c" "git push"',
@@ -637,6 +640,9 @@ describe('rule 1, PowerShell form', () => {
         // git $args[5] --version printed the version).
         "pwsh -cwa 'git $args[5] push' x",
         'pwsh -cwa "git push"',
+        // Read a little too much: $args alone as a statement only prints the words (probe K printed git and
+        // --version); the guard reads them as a command.
+        "pwsh -cwa '$args' git push",
         "pwsh -cwa 'git $ARGS' push",
         "pwsh -cwa 'if ($true) { git $args }' push",
         "pwsh -cwa 'gh $args' release create v1",
