@@ -174,7 +174,7 @@ const MANUAL_DOWNLOAD = `run this same command again first (a dropped connection
 
 /**
  * Fetch url into dest. A network error (a dropped connection, and also a name that does not resolve, a refused
- * connection or a TLS failure, which fetch does not tell apart) and an HTTP 5xx answer are tried again after a
+ * connection or a TLS failure: this function does not tell them apart) and an HTTP 5xx answer are tried again after a
  * pause; a 4xx answer and a try that used up the whole time limit are not. The file is
  * written only after the whole body has arrived, so a failed try leaves nothing behind. The caller checks the
  * hash: a retry cannot get around it.

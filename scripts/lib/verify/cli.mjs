@@ -20,7 +20,8 @@
 //   <project>/.autoskills/runs/<task>/<label>/record.json {task, label, at, checkout, shell, commit, dirty, fingerprint,
 //                                                          fingerprint_end, passed, reason,
 //                                                          commands: [{command, status, exit_code, ms, log}]}
-//   (a command has output_let_go: true when a process it left behind still held its output; see runOne)
+//   (a command has output_let_go: true when its output was let go before it closed: a process it left behind
+//   still held it, or the shell did not end when it was killed at the timeout; see runOne)
 //   <project>/.autoskills/runs/<task>/verification.log    the index: one block a pass, appended
 // The fingerprint covers, by content, the files git tracks and the untracked files it does not ignore, so --check
 // can say whether a pass still stands for the checkout as it is now: committing the verified changes keeps it,

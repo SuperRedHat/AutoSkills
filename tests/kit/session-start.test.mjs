@@ -345,6 +345,25 @@ describe('the kit command line', () => {
     assert.equal(kitCommandOf({ kit_repo: slash(REPO) }, undefined, process.platform), `node "${slash(REPO)}/scripts/autoskills.mjs"`);
     if (process.platform === 'win32') assert.match(slash(REPO), /^[A-Za-z]:\//, 'a drive letter and forward slashes');
   });
+
+  test('the hook passes its own platform on: on Windows a kit written without its drive letter gets no line', () => {
+    const k = kitConfig();
+    const driveless = k.kit.replace(/^[A-Za-z]:/, '');
+    fs.writeFileSync(k.config, JSON.stringify({ runtime: k.runtime, kit_repo: driveless }));
+    // Run on the kit's own drive: there the hook's file check finds the folder under this name too.
+    const run = spawnSync(process.execPath, [HOOK, '--config', k.config], { cwd: k.kit, input: JSON.stringify(claudeInput('startup')) });
+    assert.equal(run.status, 0, run.stderr.toString('utf8'));
+    const context = contextOf(run.stdout);
+    if (process.platform === 'win32') {
+      assert.notEqual(driveless, k.kit);
+      assert.equal(context, hintText('synthetic-session-startup', 'startup'), 'the hints without the kit line');
+      // The file check alone would let it through: what stops the line is the platform that main passes on.
+      const onKitDrive = (file) => fs.existsSync(path.join(path.parse(path.resolve(k.kit)).root, file));
+      assert.equal(kitCommandOf({ kit_repo: driveless }, onKitDrive), `node "${driveless}/scripts/autoskills.mjs"`);
+    } else {
+      assert.match(context.split('\n').at(-1), KIT_LINE);
+    }
+  });
 });
 
 describe('in process', () => {
