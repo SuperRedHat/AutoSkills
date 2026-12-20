@@ -14,7 +14,7 @@
 prefix_rule(
     pattern = ["git", "push"],
     decision = "forbidden",
-    justification = "AutoSkills：代理不推送；需要推送时由用户本人在普通终端里做。",
+    justification = "AutoSkills：直接写的 git push 不放行。用户明确要求把当前分支推到 GitHub 时，主控走 project-next 技能的专用推送入口，由用户本人在确认窗里点同意；子代理不推送。",
     match = ["git push", "git push origin main", "git push https://example.invalid/owner/repo.git main"],
     not_match = ["git status", "git commit -m push", "git pull"],
 )

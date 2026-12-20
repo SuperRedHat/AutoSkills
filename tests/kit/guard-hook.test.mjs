@@ -11,16 +11,17 @@
 // header and ADR-006 together:
 //   - a push written into a script file and then run: bash push.sh, ./push.ps1, pwsh -File push.ps1;
 //   - Invoke-Expression / iex with the command as a string;
-//   - powershell -EncodedCommand <base64>, and pwsh -CommandWithArgs (-cwa), which PowerShell 7 runs;
+//   - powershell -EncodedCommand <base64>;
 //   - commands built at run time: $g = 'git'; & $g push, git $(echo push), eval "$cmd" and eval "$(make-cmd)"
 //     (eval of text that is written out is read), aliases defined outside the command (git config alias.p push,
-//     then git p);
+//     then git p); the words after a pwsh -CommandWithArgs text when the text takes them in any way other than a
+//     bare $args, @args, ${args} or $args[n] word: param(), a variable, $($args), ($args), $args[0..1];
+//   - powershell (5.1) starting its command text at a word of letters it does not know (-foo) when the statement
+//     sits in the value of a later parameter or after -File or -EncodedCommand: powershell -foo -File "x; git push";
 //   - programs that start another program and are not among the guard's wrappers: stdbuf, setsid, script -c,
 //     busybox sh -c, cmd /c call;
 //   - typographic quotes in PowerShell text (U+2018, U+2019, U+201A, U+201B, U+201C, U+201D, U+201E), which
 //     Windows PowerShell 5.1 and PowerShell 7 read as quote characters and the guard as ordinary ones;
-//   - typographic dashes (U+2013, U+2014, U+2015) where a PowerShell parameter starts: both versions take
-//     them for "-", the guard does not, so powershell <en dash>Command "git push" is not read;
 //   - $( ) and backtick substitutions inside an unquoted bash here-doc (<<EOF), and $( ) inside a
 //     PowerShell @"..."@ here-string (a backtick there is only PowerShell's escape character): the shell
 //     runs them, the guard reads the body as data (pushurl = no_push is the backstop);
@@ -42,6 +43,8 @@ import { RETIRED_PUSH_DENY, RETIRED_PUBLISH_DENY } from '../../scripts/lib/kit-t
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GUARD = path.join(REPO, 'hooks', 'guard.mjs');
 const REASON_HINT = '用户本人可以在普通终端推送';
+// AS3-424: the deny reason also names the way the Codex main session pushes when the owner asks for it.
+const REASON_ENTRY = 'project-next 技能的“Codex 推送”专用入口，由用户在它弹出的确认窗里点同意；子代理不推送';
 
 const temps = [];
 const links = [];
@@ -454,6 +457,223 @@ describe('rule 1, PowerShell form', () => {
       'pwsh -NoProfile -Command "git status && git push"',
     ], PUSH);
     expectAll((c) => decision('PowerShell', c), ['git status && git diff --stat', '$true ? (git status) : (git log -1)', 'git fetch &'], 'allow');
+  });
+
+  test('a parameter of powershell/pwsh is read as the shell reads it: typographic dashes, blanks around the word, pwsh --Command', () => {
+    // Each spelling was run with a harmless command on Windows PowerShell 5.1.26100 and PowerShell 7.7.1 (AS3-423):
+    // U+2013, U+2014 and U+2015 start a parameter like "-" in both, blanks around the parameter word are dropped
+    // in both, and pwsh (not 5.1) also takes a doubled dash. The same holds whichever shell starts the program.
+    for (const tool of ['PowerShell', 'Bash']) {
+      for (const d of ['\u2013', '\u2014', '\u2015']) {
+        expectAll((c) => pushDecision(tool, c), [
+          `powershell ${d}Command "git push"`,
+          `pwsh ${d}Command "git push"`,
+          `powershell ${d}c "git push"`,
+          `pwsh ${d}NoProfile ${d}c "git push"`,
+          `powershell.exe ${d}NoProfile ${d}ExecutionPolicy Bypass ${d}Command "git push origin main"`,
+          `powershell ${d}NoProfile "git push"`,
+          `pwsh ${d}${d}Command "git push"`,
+        ], PUSH);
+      }
+      expectAll((c) => pushDecision(tool, c), [
+        'pwsh --Command "git push"',
+        'pwsh --c "git push"',
+        'pwsh --NoProfile --command "git push origin main"',
+        'pwsh --ExecutionPolicy Bypass --Command "git push"',
+        'powershell " -Command" "git push"',
+        'powershell "-Command " "git push"',
+        'pwsh "\u00a0-c" "git push"',
+        'powershell /Command "git push"',
+        'pwsh \u2013c "git push"',
+        // Asked once too often: Windows PowerShell 5.1 runs nothing after a doubled dash (probe J), and the doubled
+        // dash is dropped for both names.
+        'powershell \u2013\u2013Command "git push"',
+        // The blanks dropped are the 25 characters String.Trim drops in both runtimes (probe K: every BMP code
+        // point in each runtime, 29 candidates on the real command line).
+        'pwsh "\u0085-c" "git push"',
+        'powershell "-Command\u2028" "git push"',
+        'pwsh "\u3000-Command\u1680" "git push"',
+        'powershell "\t-Command\r\n" "git push"',
+      ], PUSH);
+      expectAll((c) => decision(tool, c), [
+        'powershell \u2013Command "git status"',
+        'pwsh \u2014NoProfile \u2014c "gh pr view 12"',
+        'pwsh --Command "git log -1"',
+        'powershell " -Command" "git status"',
+        // Not parameters to pwsh, which stops with a usage error: a hyphen and an en dash mixed, a dash after
+        // the slash, two slashes, three hyphens.
+        'pwsh -\u2013Command "git push"',
+        'pwsh \u2013-Command "git push"',
+        'pwsh /-Command "git push"',
+        'pwsh //Command "git push"',
+        'pwsh ---Command "git push"',
+        // git takes no option from a typographic dash: the word stays as written and "is not a git command".
+        'git \u2013C ../demo push',
+        // Not dropped by either program (probe K): the word is then no parameter and pwsh takes it for a file.
+        'pwsh "\ufeff-c" "git push"',
+        'pwsh "\u180e-Command" "git push"',
+        'pwsh "\u200b-c" "git push"',
+        'pwsh "\u2060-Command" "git push"',
+      ], 'allow');
+    }
+  });
+
+  test('powershell (5.1) starts its command text at a word that looks like a parameter and cannot be one', () => {
+    // Windows PowerShell 5.1.26100 (AS3-423): the first word it does not know for a parameter starts the command
+    // text, the word included; after the error about that word the next statement runs. PowerShell 7.7.1 stops
+    // with a usage error instead and runs nothing.
+    for (const tool of ['PowerShell', 'Bash']) {
+      expectAll((c) => pushDecision(tool, c), [
+        'powershell "-x; git push"',
+        'powershell -NoProfile "-x; git push"',
+        'powershell "/x; git push"',
+        'powershell "\u2013x; git push"',
+        'powershell -NoProfile "-x; git" push',
+        'powershell "-NoProfile; git push"',
+        'powershell.exe -NoLogo "-x;git push origin main"',
+        // A parameter name with a colon is such a word to 5.1 as well (-Command:x and -ExecutionPolicy:Bypass
+        // were run there: the statement after the ; ran).
+        'powershell -Command:"x; git push"',
+        'powershell -NoProfile -ExecutionPolicy:Bypass "-x; git push"',
+      ], PUSH);
+      expectAll((c) => decision(tool, c), [
+        'pwsh "-x; git push"',
+        'pwsh -NoProfile "/x; git push"',
+        'pwsh -Command:"x; git push"',
+        'powershell "-x; git status"',
+        // -File comes first here: what follows it belongs to the script (a known gap), not to a command text.
+        'powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 "-x; git push"',
+        'powershell -NoProfile -?',
+        // -? is the help switch (run on 5.1: nothing after it ran), so the text does not start there.
+        'powershell -? -File "x; git push"',
+      ], 'allow');
+    }
+  });
+
+  test('the reading before AS3-423 is kept beside the new one: what it stopped is still stopped', () => {
+    // Each of these was stopped only because the old reading skipped or misplaced a word the new one reads as the
+    // shell does (a blank-padded -c, -cwa, a typographic -FilePath). The new reading alone finds nothing in them.
+    for (const tool of ['PowerShell', 'Bash']) {
+      expectAll((c) => pushDecision(tool, c), [
+        'powershell "-c " -x "npm publish"',
+        'pwsh -cwa -Command "git push"',
+        'Start-Process powershell.exe "npm publish" \u2013FilePath notepad.exe',
+      ], PUSH);
+    }
+  });
+
+  test('text only the added reading tries and cannot parse: the line is read to its end, and the call is blocked when no dialect parses it', () => {
+    const NB = '\u00a0';
+    // Codex reads a line in both dialects and one that parses is enough. The text after -cwa, the 5.1 command text
+    // and the Start-Process line with typographic dashes were not parsed before AS3-423. Here each of them does
+    // not parse in the PowerShell reading, and a push follows that only the PowerShell reading sees (a no-break
+    // space, or backticks). It was stopped before AS3-423 and still is.
+    expectAll((c) => codexDecision(c), [
+      `pwsh -cwa 'x''y'; git${NB}push`,
+      `powershell '-x''y'; git${NB}push`,
+      'p`w`sh -cwa \'"\'; git p`u`sh',
+      `Start-Process \u2013FilePath powershell \u2013ArgumentList '-Command x''y'; git${NB}push`,
+    ], 'deny');
+    // Rule 4 the same way: the Set-Location after the text is still recorded.
+    const f = kitFixture();
+    const clean = `pwsh -cwa 'x''y'; Set-Location${NB}${fwd(f.kit)}; git clean -fdx`;
+    assert.equal(decide({ ...codexInput(clean), cwd: f.root }, 'codex').decision, 'deny');
+    assert.equal(decide({ ...codexInput(clean.replace(fwd(f.kit), fwd(f.other))), cwd: f.root }, 'codex').decision, 'allow');
+    // Where no dialect parses the line the call is blocked, as for any text the guard cannot read.
+    for (const c of ['pwsh -cwa "Write-Output it\'s"', 'powershell -NoProfile "-x\'"', 'pwsh \u2013Command "Write-Output it\'s"',
+      'Start-Process \u2013FilePath powershell \u2013ArgumentList "-Command it\'s"']) {
+      for (const tool of ['PowerShell', 'Bash']) assert.throws(() => decide(claudeInput(tool, c), 'claude'), /单引号没有结束/, `${tool}: ${c}`);
+      assert.throws(() => decide(codexInput(c), 'codex'), /单引号没有结束/, `codex: ${c}`);
+    }
+    // A push found on such a line does not turn the block into a question either.
+    assert.throws(() => decide(claudeInput('PowerShell', 'git push; pwsh -cwa "Write-Output it\'s"'), 'claude'), /单引号没有结束/);
+    // The same for a command given as words.
+    assert.throws(() => decide(codexInput(['pwsh', '-cwa', "Write-Output it's"]), 'codex'), /单引号没有结束/);
+    // Typographic quotes are ordinary characters to the guard (a known gap), so a straight quote inside them is a
+    // lone quote: PowerShell 7.7.1 runs this text (probe L), the guard cannot read it. The same text after
+    // -Command was blocked this way before AS3-423.
+    assert.throws(() => decide(claudeInput('PowerShell', "pwsh -cwa 'Write-Output \u201cit''s\u201d'"), 'claude'), /单引号没有结束/);
+    assert.throws(() => decide(claudeInput('PowerShell', "pwsh -Command 'Write-Output \u201cit''s\u201d'"), 'claude'), /单引号没有结束/);
+    // What one dialect could not read does not count against the other: Bash reads \' as a quote character, so
+    // the -cwa text is a lone quote there; PowerShell reads the two as one quoted blank, and that reading parses.
+    assert.equal(codexDecision("pwsh -cwa \\' \\'"), 'allow');
+  });
+
+  test('cmdlet parameters written with a typographic dash: Start-Process starts the program all the same', () => {
+    // Run on both PowerShell versions with a harmless program (AS3-423).
+    for (const d of ['\u2013', '\u2014', '\u2015']) {
+      expectAll((c) => pushDecision('PowerShell', c), [
+        `Start-Process ${d}FilePath git ${d}ArgumentList push`,
+        `Start-Process ${d}FilePath git.exe ${d}ArgumentList "push origin main" ${d}NoNewWindow`,
+        `Start-Process git ${d}ArgumentList 'push','origin' ${d}Wait`,
+        `saps ${d}FilePath git ${d}Args push`,
+        `start ${d}FilePath git ${d}ArgumentList push`,
+        `Start-Process ${d}WorkingDirectory D:\\example\\demo ${d}FilePath git ${d}ArgumentList push`,
+        `powershell -Command "Start-Process ${d}FilePath git ${d}ArgumentList push"`,
+      ], PUSH);
+      expectAll((c) => decision('PowerShell', c), [
+        `Start-Process ${d}FilePath git ${d}ArgumentList status`,
+        `Start-Process ${d}FilePath notepad.exe ${d}ArgumentList push.txt`,
+      ], 'allow');
+    }
+  });
+
+  test('pwsh -CommandWithArgs (-cwa): its text is read, and the words after the text where the text names $args', () => {
+    // PowerShell 7.7.1 (AS3-423): the first word after the parameter is the command text, the words after it are
+    // its $args; only the full name or cwa is the parameter, with any of the parameter spellings above.
+    for (const tool of ['PowerShell', 'Bash']) {
+      expectAll((c) => pushDecision(tool, c), [
+        'pwsh -CommandWithArgs "git push"',
+        'pwsh -NoProfile -cwa "git push" one two',
+        'pwsh -CWA "git push origin main"',
+        'pwsh /cwa "git push"',
+        'pwsh --cwa "git push"',
+        'pwsh \u2013cwa "git push"',
+        'pwsh \u2014CommandWithArgs "git status; git push"',
+        'pwsh -NoProfile -ExecutionPolicy Bypass -cwa "gh release create v1"',
+        "pwsh -cwa 'git $args' push",
+        "pwsh -cwa 'git @args' push origin main",
+        "pwsh -cwa 'git ${args}' push",
+        "pwsh -cwa '& $args[0] $args[1]' git push",
+        "pwsh -cwa 'git $args[-1]' status push",
+        // An index beyond the words gives nothing, and PowerShell hands nothing to the program for it (probe K:
+        // git $args[5] --version printed the version).
+        "pwsh -cwa 'git $args[5] push' x",
+        'pwsh -cwa "git push"',
+        // Read a little too much: $args alone as a statement only prints the words (probe K printed git and
+        // --version); the guard reads them as a command.
+        "pwsh -cwa '$args' git push",
+        "pwsh -cwa 'git $ARGS' push",
+        "pwsh -cwa 'if ($true) { git $args }' push",
+        "pwsh -cwa 'gh $args' release create v1",
+        "pwsh -cwa 'npm $args' publish",
+        "pwsh -cwa 'cmd /c git $args' push",
+        // Windows PowerShell 5.1 does not know -cwa: its command text starts at that word, and after the error
+        // about it the statement in the second text runs.
+        'powershell -cwa "git status;" "git push"',
+        // The same on 5.1 with switches after -cwa: the text still starts at -cwa (run on 5.1.26100, where the
+        // second statement ran). Reading -cwa for powershell as pwsh does would take -NoProfile for the text.
+        'powershell -cwa -NoProfile "-x; git push"',
+        'powershell -NoProfile -cwa -NoLogo "-x; git push"',
+      ], PUSH);
+      expectAll((c) => decision(tool, c), [
+        'pwsh -cwa "git status"',
+        "pwsh -cwa 'git $args' status",
+        // The words are only printed, or not used at all.
+        "pwsh -cwa 'Write-Output $args' git push",
+        "pwsh -cwa 'git status' push",
+        // pwsh runs only the first text: the second one is a word for $args.
+        'pwsh -cwa "git status;" "git push"',
+        // $args[n] is one word: the first one here, and none where there is no such word.
+        "pwsh -cwa 'git $args[0]' status push",
+        "pwsh -cwa 'git $args[5]' push",
+        // "-" in place of the text reads standard input.
+        'pwsh -cwa -',
+        // Shortened names are not the parameter: pwsh stops with a usage error.
+        'pwsh -commandwitha "git push"',
+        'pwsh -cw "git push"',
+      ], 'allow');
+    }
   });
 
   test('gh writes, gh api writes and npm publish: asked, and denied without a dialog', () => {
@@ -870,7 +1090,19 @@ describe('rule 4, git clean -x/-X in the AutoSkills repo', () => {
       `Set-Location -Path '${f.kit}'; git clean -fdx`,
       `cd '${f.kit}'; git clean -fdx`,
       `git -C '${f.kit}' clean -fX`,
+      // PowerShell takes a typographic dash for the "-" of these parameters (run on 5.1 and 7.7.1, AS3-423).
+      `Set-Location \u2013Path '${f.kit}'; git clean -fdx`,
+      `Set-Location \u2014LiteralPath '${f.kit}'; git clean -fdx`,
+      `Push-Location \u2015Path '${f.kit}'; git clean -fX`,
+      `Set-Location \u2013PassThru '${f.kit}'; git clean -fdx`,
     ], 'deny');
+    assert.equal(shellDecision('PowerShell', `Set-Location \u2013Path '${f.other}'; git clean -fdx`, f.other), 'allow', 'another repository');
+    // To Bash such a word is the directory itself: a checkout whose folder name starts with an en dash.
+    const dashed = path.join(f.root, '\u2013kit');
+    for (const d of ['.git', 'hooks', 'scripts']) fs.mkdirSync(path.join(dashed, d), { recursive: true });
+    fs.writeFileSync(path.join(dashed, 'hooks', 'guard.mjs'), '// synthetic marker\n');
+    fs.writeFileSync(path.join(dashed, 'scripts', 'lint-kit.mjs'), '// synthetic marker\n');
+    assert.equal(shellDecision('Bash', 'cd \u2013kit && git clean -fdx', f.root), 'deny', 'a folder named with a leading en dash');
     if (WIN) {
       assert.equal(shellDecision('Bash', `cd ${msys(f.kit)} && git clean -fdx`, f.other), 'deny', 'Git Bash drive path');
       assert.equal(shellDecision('Bash', 'git clean -fdx', f.kit.toUpperCase()), 'deny', 'upper-case cwd');
@@ -949,20 +1181,26 @@ describe('known gaps (ADR-006 §4 residual risks, allowed on purpose)', () => {
       'git \u201bpush\u2019',
       'git \u201apush\u2019',
       'git \u201epush\u201d',
-      // PowerShell 7 runs the text after -CommandWithArgs (-cwa); the guard does not know the parameter.
-      'pwsh -CommandWithArgs "git push"',
-      'pwsh -NoProfile -cwa "git push" one two',
-      // Both PowerShell versions take an en dash, an em dash and a horizontal bar for the "-" of a parameter.
-      'powershell \u2013Command "git push"',
-      'pwsh \u2014Command "git push"',
-      'powershell \u2015Command "git push"',
-      'Start-Process \u2013FilePath git \u2013ArgumentList push',
+      // pwsh -CommandWithArgs: the words after the text reach the command through param() or a variable, at run time.
+      "pwsh -cwa 'param($a) git $a' push",
+      "pwsh -cwa '$x = $args; git $x' push",
+      // The same with $args inside a subexpression, in parentheses or with a range (probes K and L: each ran git).
+      "pwsh -cwa 'git $($args)' push",
+      "pwsh -cwa 'git ($args)' push",
+      "pwsh -cwa 'git $args[0..1]' push origin",
+      // powershell (5.1) starts its command text at -foo, a word of letters it does not know; the guard reads on as
+      // if -foo were a switch and skips the value, the script name or the encoded text after the next parameter.
+      'powershell -foo -ExecutionPolicy "; git push"',
+      'powershell -foo -WindowStyle "Hidden; git push"',
+      'powershell -foo -File "x; git push"',
+      'powershell -foo -EncodedCommand "x; git push"',
       'cmd /c "call git push"',
     ], 'allow');
     // Programs that start another program and are not among the wrappers the guard knows.
     expectAll((c) => decision('Bash', c), ['stdbuf -oL git push', 'setsid git push', 'busybox sh -c "git push"', 'script -qc "git push" /dev/null', 'cmd //c "call git push"'], 'allow');
     // The same PowerShell spellings handed over from Bash.
-    expectAll((c) => decision('Bash', c), ['pwsh -CommandWithArgs "git push"', 'pwsh -cwa "git push"', 'powershell \u2013Command "git push"', 'pwsh \u2013c "git push"'], 'allow');
+    expectAll((c) => decision('Bash', c), ["pwsh -cwa 'param($a) git $a' push", "pwsh -cwa '$x = $args; git $x' push",
+      'powershell -foo -ExecutionPolicy "; git push"', 'powershell -foo -File "x; git push"'], 'allow');
   });
 
   test('substitutions in unquoted here-doc and @"..."@ here-string bodies are not seen', () => {
@@ -1069,6 +1307,8 @@ describe('rule 1: a push is asked only where the owner can answer (AS3-379)', ()
     assert.match(refused.reason, /拒绝了这条命令/);
     assert.match(refused.reason, /确认窗/);
     assert.match(refused.reason, new RegExp(REASON_HINT));
+    assert.ok(refused.reason.includes(REASON_ENTRY), 'the deny reason names the Codex push entry');
+    assert.match(refused.reason, /代理不要换写法重试/);
     // A publish is asked in the owner's words too: it names the command, says it may not be undone, and that a yes is needed.
     const publish = inMode('default', 'npm publish');
     assert.equal(publish.decision, 'ask');
@@ -1364,6 +1604,7 @@ describe('hook contract (spawned guard)', () => {
       const o = JSON.parse(deny.out.trim()).hookSpecificOutput;
       assert.equal(o.permissionDecision, 'deny', form.via);
       assert.match(o.permissionDecisionReason, new RegExp(REASON_HINT), form.via);
+      assert.ok(o.permissionDecisionReason.includes(REASON_ENTRY), `${form.via}: the deny reason names the Codex push entry`);
       assert.ok(!o.permissionDecisionReason.startsWith(ERROR_DENY_MARK), `${form.via}: a rule deny is not an error deny`);
     }
   });

@@ -94,7 +94,14 @@
 // PowerShell 7.7.1 end a word; every code point of the BMP was tried in both and they agree, AS3-420); in
 // Bash text they are part of the word. What follows such a blank is read as PowerShell reads it: a # there
 // starts a comment, -X GET is a read. The spellings only PowerShell 7 has (&& and ||, a trailing &, ?: and ??)
-// were tried as well: the commands in them are read.
+// were tried as well: the commands in them are read. A parameter of powershell/pwsh, Start-Process or
+// Set-Location may start with a typographic dash (U+2013, U+2014, U+2015) as PowerShell allows; on the command
+// line of powershell/pwsh blanks around the parameter word do not count (NET_BLANKS) and pwsh takes a doubled
+// dash (--Command) too. pwsh -CommandWithArgs (-cwa) is read: the text after it, with the words after the text put
+// in where the text names $args. For powershell (5.1) the command text also starts at a word that looks like
+// a parameter and cannot be one (AS3-423; all of it measured on 5.1.26100 and 7.7.1). These readings are added
+// beside the one the guard had: text only they try and cannot parse blocks the call when no dialect parses the
+// line, and never ends the reading of the statements after it (see added).
 //
 // Rule 1, push and publish:
 //   - git push in every spelling: -C, -c, --git-dir, --work-tree, git.exe or a full path to git, the
@@ -134,22 +141,22 @@
 //
 // Known gaps, ADR-006 §4 residual risks. The guard does not pretend to catch them:
 //   - indirect execution: a push written into a script file and then run (bash push.sh, ./push.ps1,
-//     pwsh -File), Invoke-Expression, encoded commands (-EncodedCommand), and the -CommandWithArgs (-cwa)
-//     parameter of PowerShell 7 (7.7.1 runs the text after it; Windows PowerShell 5.1 does not know it);
+//     pwsh -File), Invoke-Expression, encoded commands (-EncodedCommand);
 //   - commands built at run time: variables ($g push, & $git push), substitutions that produce the
 //     subcommand (git $(echo push)), eval of text that exists only at run time (eval "$cmd",
 //     eval "$(make-cmd)"; eval of text that is written out is read), git and gh aliases defined outside
-//     the command.
+//     the command. The words after a pwsh -CommandWithArgs text belong here when the text takes them in
+//     any way other than a bare $args, @args, ${args} or $args[n] word: param($a) git $a, $x = $args,
+//     git $($args), git ($args), git $args[0..1] (each of the last three ran git with the words on 7.7.1).
+//   - powershell (5.1) starting its command text at a word of letters it does not know for a parameter (-foo):
+//     the guard keeps no list of 5.1's parameters and reads on as if that word were a switch, so a statement in
+//     the value of a parameter after it, or after -File or -EncodedCommand, is not read. On 5.1.26100
+//     powershell -foo -ExecutionPolicy "; git push" runs the second statement; pwsh stops with a usage error.
 //   - programs that start another program and have no entry in WRAPPERS or among the unwrapped shells:
 //     stdbuf, setsid, script -c, busybox sh -c, cmd /c call and the like. The command behind them is not read.
 //   - typographic quotes in PowerShell text: Windows PowerShell 5.1 and PowerShell 7.7.1 read U+2018, U+2019,
 //     U+201A, U+201B and U+201C, U+201D, U+201E as quote characters, so git followed by push in such quotes is
 //     a push there; the guard reads them as ordinary characters.
-//   - typographic dashes where a PowerShell parameter starts: both versions take U+2013, U+2014 and U+2015 for
-//     the "-" of a parameter: on their own command line (powershell <en dash>Command "git push" runs it;
-//     tried by running a harmless command) and for cmdlet parameters in PowerShell text (the tokenizer reads
-//     Start-Process <en dash>FilePath git ... as parameters; parsed only). The guard knows a parameter only by
-//     "-" or "/", so the command after such a parameter is not read.
 //   - $( ) and backtick substitutions inside an unquoted bash here-doc, and $( ) inside a PowerShell
 //     @"..."@ here-string body (see Parsing above); pushurl = no_push is the backstop.
 //   - writes into a read-only folder through a shell command (Bash, PowerShell, a patch fed to apply_patch
@@ -533,10 +540,13 @@ export function checkWords(words, depth, acc) {
   else if (START_PROCESS.has(name)) unwrapStartProcess(args, depth, acc);
 }
 
-// cd <dir>, cd /d <dir> (cmd), Set-Location [-Path|-LiteralPath] <dir>; a bare cd goes home.
+// cd <dir>, cd /d <dir> (cmd), Set-Location [-Path|-LiteralPath] <dir>; a bare cd goes home. A word that
+// starts with a typographic dash is read both ways: PowerShell takes it for a parameter, Bash for the
+// directory, so it is recorded as a directory and then read on as a parameter (more targets only widen rule 4).
 function recordCd(args, acc) {
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
+    const a = psDash(args[i]);
+    if (a !== args[i]) acc.dirs.push(args[i]);
     if (isParam(a, 'path', 2) || isParam(a, 'literalpath', 2)) { if (args[i + 1] !== undefined) acc.dirs.push(args[i + 1]); return; }
     if (a === '-' || a === '--' || (a.length > 1 && a.startsWith('-')) || /^\/d$/i.test(a)) continue;
     acc.dirs.push(a);
@@ -682,25 +692,106 @@ const isParam = (a, full, min = 1) => {
   const p = a.slice(1).toLowerCase();
   return (a[0] === '-' || a[0] === '/') && p.length >= min && full.startsWith(p);
 };
+
+// The typographic dashes PowerShell takes for the "-" that starts a parameter: U+2013, U+2014 and U+2015, on the
+// command line of powershell/pwsh and for cmdlet parameters in PowerShell text alike. Measured on Windows
+// PowerShell 5.1.26100 and PowerShell 7.7.1 (AS3-423): every code point of the BMP in the tokenizer, 30 dash-like
+// ones on the command line; no other character does it. Handed to a native program such a word stays as it
+// was written, and git, gh and bash take no option from it, so their options are still read by "-" alone.
+const PS_DASH = /^[\u2013\u2014\u2015]/;
+/** The word with a leading typographic dash written as "-". */
+const psDash = (a) => (PS_DASH.test(a) ? `-${a.slice(1)}` : a);
+
+// The blanks both programs drop around a word of their command line: the 25 characters String.Trim drops in
+// either runtime (every BMP code point was tried in both; on the real command line 25 of 29 candidates were
+// dropped and U+180E, U+200B, U+2060, U+FEFF were not, AS3-423). They are the ASCII blanks and PS_SPACE.
+const NET_BLANKS = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
+// A word on the command line of powershell/pwsh as the program reads it when it looks for a parameter (measured
+// on both versions, AS3-423): blanks around the word are dropped, a typographic dash is "-", and pwsh also drops
+// a second dash equal to the first (--Command, also written with two en dashes). Windows PowerShell 5.1 does
+// not and runs nothing then, so reading the doubled dash for both names only asks once too often. "/" stays
+// as it is; "/-Command", "//Command", "---Command" and two different dashes are parameters to neither.
+function shellParam(word) {
+  const a = word.replace(NET_BLANKS, '');
+  if (a[0] !== '-' && !PS_DASH.test(a)) return a;
+  return `-${a.slice(a[1] === a[0] ? 2 : 1)}`;
+}
 const PS_VALUE_PARAMS = [['executionpolicy', 2], ['ep', 2], ['windowstyle', 1], ['outputformat', 1], ['of', 2], ['inputformat', 1],
   ['if', 2], ['configurationname', 4], ['workingdirectory', 2], ['wd', 2], ['psconsolefile', 2], ['version', 1], ['settingsfile', 2], ['custompipename', 2]];
 
 // powershell -Command <text...> (the rest of the line is the command); powershell.exe also takes a bare
-// first argument as a command. -File, -EncodedCommand, pwsh's bare first argument (a file), pwsh's
-// -CommandWithArgs (-cwa) and a parameter written with a typographic dash are gaps.
+// first argument as a command. pwsh -CommandWithArgs <text> <words...> (also -cwa; the full name or cwa, no
+// shorter form). -File, -EncodedCommand and pwsh's bare first argument (a file) are gaps. Windows PowerShell
+// 5.1 takes the first word it does not know for a parameter as the start of the command text, the word
+// included, and goes on after the error about it: that is what it does with -cwa, and powershell
+// "-x; git push" runs the push (AS3-423, tried with a harmless statement). So for powershell a word that
+// starts like a parameter and holds anything but letters cannot be one: the line is read as command text from
+// that word on. Every such word, of letters only or not, is then skipped and what follows it is read as
+// before (a word of letters may be a parameter the guard has no need to know). pwsh stops with a usage error
+// at a word it does not know.
+//
+// The line is read twice and the findings add up: once with the words as they are written, parameters known
+// by "-" or "/" alone (the only reading before AS3-423; kept so that nothing it stopped is let through), and
+// once as the shell takes the words (shellParam), where -CommandWithArgs and the 5.1 text start are read too.
 function unwrapPowerShell(name, args, depth, acc) {
+  shellLine(name, args, false, depth, acc);
+  added(acc, () => shellLine(name, args, true, depth, acc));
+}
+
+// A reading added beside an older one may meet text it cannot parse where the older reading parsed nothing.
+// That must not end the reading of the rest of the line, or a statement after it that the older reading
+// stopped would pass on Codex, where a line is read in two dialects and one that parses is enough. So the
+// error is kept, the line is read on, and checkCommand counts the dialect as not parsed at its end: where no
+// dialect parses, the call is blocked as for any text the guard cannot read.
+function added(acc, read) {
+  try {
+    read();
+  } catch (e) {
+    if (!(e instanceof ParseError)) throw e;
+    acc.unread ??= e;
+  }
+}
+
+function shellLine(name, args, asShell, depth, acc) {
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
+    const a = asShell ? shellParam(args[i]) : args[i];
     if (isParam(a, 'command')) {
       const text = args.slice(i + 1).join(' ');
       if (text !== '-') checkScript(text, 'ps', depth, acc);
       return;
     }
+    if (asShell && name === 'pwsh' && /^[-/](?:commandwithargs|cwa)$/i.test(a)) {
+      if (args[i + 1] !== undefined) checkWithArgs(args[i + 1], args.slice(i + 2), depth, acc);
+      return;
+    }
     if (isParam(a, 'encodedcommand') || a.toLowerCase() === '-ec' || isParam(a, 'file')) return;
     if (PS_VALUE_PARAMS.some(([p, min]) => isParam(a, p, min))) { i++; continue; }
-    if (a.startsWith('-') || a.startsWith('/')) continue;
+    if (a.startsWith('-') || a.startsWith('/')) {
+      if (asShell && name === 'powershell' && !/^.[a-z?]*$/i.test(a)) checkScript(args.slice(i).join(' '), 'ps', depth, acc);
+      continue;
+    }
     if (name === 'powershell') checkScript(args.slice(i).join(' '), 'ps', depth, acc);
     return;
+  }
+}
+
+// pwsh -CommandWithArgs <text> <words...>: the first word after the parameter is the command text, the words
+// after it are its $args (PowerShell 7.7.1 runs only the first text; "-" in its place reads standard input
+// and holds no command to find).
+// Where the text names them as a word of its own ($args, @args, ${args}, $args[n]) the words are put in, so
+// 'git $args' push is read as git push; an index beyond the words puts in nothing, as PowerShell does. That
+// reads a little too much: $args alone as a statement only prints the words. What the text does with them
+// otherwise (param(), a variable, a pipeline, $($args), ($args), a range $args[0..1]) is built at run time.
+function checkWithArgs(text, rest, depth, acc) {
+  for (const seg of parseScript(text, 'ps', depth + 1)) {
+    checkWords(seg.flatMap((w) => {
+      if (/^(?:[$@]args|\$\{args\})$/i.test(w)) return rest;
+      const m = /^\$args\[(-?\d+)\]$/i.exec(w);
+      if (!m) return [w];
+      const v = rest.at(Number(m[1]));
+      return v === undefined ? [] : [v];
+    }), depth + 1, acc);
   }
 }
 
@@ -720,13 +811,20 @@ function unwrapCmd(args, depth, acc) {
 const START_VALUE_PARAMS = ['workingdirectory', 'verb', 'windowstyle', 'redirectstandardoutput', 'redirectstandarderror',
   'redirectstandardinput', 'credential', 'environment'];
 
-// Start-Process <file> <args> / -FilePath <file> -ArgumentList a,b or "a b" (also cmd's start).
+// Start-Process <file> <args> / -FilePath <file> -ArgumentList a,b or "a b" (also cmd's start). Where a word
+// starts with a typographic dash the line is read a second time with those words as parameters, as PowerShell
+// takes them; the findings of both readings add up.
 function unwrapStartProcess(args, depth, acc) {
+  startLine(args, false, depth, acc);
+  if (args.some((a) => PS_DASH.test(a))) added(acc, () => startLine(args, true, depth, acc));
+}
+
+function startLine(args, asPs, depth, acc) {
   let file = null;
   const argv = [];
   const pos = [];
   for (let i = 0; i < args.length; i++) {
-    const a = args[i];
+    const a = asPs ? psDash(args[i]) : args[i];
     if (isParam(a, 'filepath') || /^-(?:ps)?path$/i.test(a)) { file = args[++i] ?? null; continue; }
     if (isParam(a, 'argumentlist') || /^-args$/i.test(a)) { argv.push(args[++i] ?? ''); continue; }
     if (a.startsWith('-') && START_VALUE_PARAMS.some((p) => isParam(a, p, 2))) { i++; continue; }
@@ -919,13 +1017,18 @@ function dialectsFor(tool, platform) {
  */
 export function checkCommand(command, dialects) {
   const acc = newFindings();
-  if (Array.isArray(command)) checkWords(command, 0, acc);
-  else {
+  if (Array.isArray(command)) {
+    checkWords(command, 0, acc);
+    if (acc.unread) throw acc.unread;
+  } else {
     let parsed = 0;
     let lastError = null;
     for (const d of dialects) {
       try {
+        acc.unread = null;
         for (const seg of parseScript(command, d)) checkWords(seg, 0, acc);
+        // Text only an added reading tried and could not parse (see added): the line was read to its end first.
+        if (acc.unread) throw acc.unread;
         parsed++;
       } catch (e) {
         if (!(e instanceof ParseError)) throw e;
@@ -934,6 +1037,7 @@ export function checkCommand(command, dialects) {
     }
     if (!parsed) throw lastError;
   }
+  delete acc.unread;
   acc.hits = [...new Set(acc.hits)];
   return acc;
 }
@@ -943,6 +1047,7 @@ export function denyReason(hits) {
   return `AutoSkills 守卫拒绝了这条命令：${hits.join('、')} 会推送或发布到远端。`
     + '推送、发布和 GitHub 的写操作要用户本人在确认窗里点同意；这次调用弹不了确认窗（长跑驱动起的无人值守会话、Codex、读不出的权限模式），所以直接拒绝。'
     + '用户本人可以在普通终端推送或发布，例如 git push <完整地址> <分支>。'
+    + '在 Windows 的 Codex 交互会话里，用户本人明确要求把当前分支推到 GitHub 时，主会话改走 project-next 技能的“Codex 推送”专用入口，由用户在它弹出的确认窗里点同意；子代理不推送。'
     + '代理不要换写法重试：把要推送或发布的东西写进汇报，接着做不受影响的工作。';
 }
 
@@ -1219,6 +1324,14 @@ export const SELFTEST = [
   ['Bash', 'eval "$(ssh-agent -s)"', 'allow', 'claude'],
   ['Bash', 'winpty python', 'allow', 'claude'],
   ['Bash', 'git\u00a0push', 'allow', 'claude'],
+  // PowerShell parameter spellings: a typographic dash for "-", pwsh's doubled dash, pwsh -CommandWithArgs with
+  // the words after its text put in for $args; and the same spellings around something else.
+  ['Bash', 'powershell \u2013NoProfile \u2013Command "git push origin main"', 'ask', 'claude', { permission_mode: 'default' }],
+  ['shell', 'pwsh --Command "git push"', 'deny', 'codex'],
+  ['PowerShell', "pwsh -cwa 'git $args' push origin main", 'deny', 'claude'],
+  ['PowerShell', 'Start-Process \u2014FilePath git \u2014ArgumentList push', 'deny', 'claude'],
+  ['Bash', 'powershell \u2013NoProfile \u2013Command "git status"', 'allow', 'claude'],
+  ['PowerShell', "pwsh -cwa 'Write-Output $args' git push", 'allow', 'claude'],
   // Codex as C0 saw it: shell calls are tool_name Bash with the raw string, often PowerShell.
   ['Bash', "Get-Content -LiteralPath 'notes.md'; git -C ../demo push", 'deny', 'codex'],
   ['Bash', 'git -C ../demo status --porcelain', 'allow', 'codex'],
